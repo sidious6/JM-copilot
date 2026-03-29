@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Prompt Copilot",
+  "version": "0.1.0",
+  "description": "AI-powered prompt assistant for Jimeng (Seedance) creative platform",
+  "permissions": [
+    "sidePanel",
+    "storage",
+    "activeTab",
+    "clipboardWrite"
+  ],
+  "host_permissions": [
+    "https://jimeng.jianying.com/*"
+  ],
+  "side_panel": {
+    "default_path": "src/sidepanel/index.html"
+  },
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://jimeng.jianying.com/*"],
+      "js": ["content-script.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "Prompt Copilot"
+  },
+  "icons": {}
+}

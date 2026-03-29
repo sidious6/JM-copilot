@@ -1,0 +1,38 @@
+node_modules/
+dist/
+build/
+.env
+.env.local
+.env.production
+*.log
+.DS_Store
+thumbs.db
+*.tsbuildinfo
+.turbo/
+
+# Build outputs in sub-packages
+apps/*/dist/
+packages/*/dist/
+
+# Local data (SQLite DB + uploaded assets)
+data/
+*.db
+
+# IDE
+.vscode/
+.idea/
+
+# Package archives
+*.zip
+*.crx
+
+# CodeBuddy
+.codebuddy/
+
+# Claude
+.claude/
+
+# Test & internal docs
+TEST_CASES.txt
+SELF_HOST_GUIDE.txt
+docs/plans/
