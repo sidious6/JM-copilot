@@ -11,9 +11,11 @@
   "dependencies": {
     "@aigc/shared": "workspace:*",
     "@supabase/supabase-js": "^2.49.0",
+    "@xyflow/react": "^12.10.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "react-router-dom": "^7.2.0"
+    "react-router-dom": "^7.2.0",
+    "zustand": "^5.0.12"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",

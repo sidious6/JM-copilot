@@ -32,8 +32,8 @@ export function getStore(): DataStore {
 export async function initStore(): Promise<void> {
   // SQLite is always available
   const { SqliteStore } = await import('./sqlite-store.js');
-  _sqliteStore = new SqliteStore();
-  console.log('[store] Initialized: SQLite (always available)');
+  _sqliteStore = await SqliteStore.create();
+  console.log('[store] Initialized: SQLite / sql.js (always available)');
 
   // Supabase is optional
   _hasSupabase = !!(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_KEY);

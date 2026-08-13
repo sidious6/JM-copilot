@@ -4,11 +4,9 @@ import type { AuthRequest } from '../middleware/auth.js';
 import { createAndGenerate, type GenerationContext } from '../services/generation.js';
 import { getStoreForRequest } from '../store/index.js';
 import { logger } from '../lib/logger.js';
-import type { GenerationMode } from '@aigc/shared';
+import { coerceGenerationMode } from '@aigc/shared';
 
 export const generationRouter: RouterType = Router();
-
-const VALID_MODES = new Set(['text2img', 'img2img', 'text2video', 'img2video']);
 
 const idempotencyCache = new Map<string, { conversationId: string; createdAt: number }>();
 const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
@@ -33,9 +31,10 @@ function extractArkContext(req: AuthRequest): GenerationContext {
 
 generationRouter.post('/', async (req: AuthRequest, res) => {
   const userId = req.userId!;
-  const { mode, prompt_brief, asset_text, asset_ids, page_context } = req.body;
+  const { mode, prompt_brief, asset_text, asset_ids, page_context, canvas_context } = req.body;
 
-  if (!mode || !VALID_MODES.has(mode)) {
+  const coercedMode = typeof mode === 'string' ? coerceGenerationMode(mode) : null;
+  if (!coercedMode) {
     res.status(400).json({ code: 'VALIDATION_ERROR', message: 'Invalid or missing mode' });
     return;
   }
@@ -61,9 +60,9 @@ generationRouter.post('/', async (req: AuthRequest, res) => {
   const cacheKey = idempotencyKey ? `${userId}:${idempotencyKey}` : null;
   const ctx = extractArkContext(req);
 
-  await createAndGenerate(res, userId, mode as GenerationMode, prompt_brief.trim(), ctx, asset_text, Array.isArray(asset_ids) ? asset_ids : undefined, page_context, (conversationId) => {
+  await createAndGenerate(res, userId, coercedMode, prompt_brief.trim(), ctx, asset_text, Array.isArray(asset_ids) ? asset_ids : undefined, page_context, (conversationId) => {
     if (cacheKey) {
       idempotencyCache.set(cacheKey, { conversationId, createdAt: Date.now() });
     }
-  });
+  }, typeof canvas_context === 'string' ? canvas_context : undefined);
 });

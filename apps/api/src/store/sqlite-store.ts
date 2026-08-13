@@ -1,12 +1,12 @@
-import Database from 'better-sqlite3';
 import crypto from 'crypto';
-import { mkdirSync, writeFileSync, unlinkSync, existsSync } from 'fs';
+import { mkdirSync, writeFileSync, readFileSync, unlinkSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import type {
   DataStore, PaginatedResult, ConversationRow, MessageRow,
   FavoriteWithMessage, PresetRow, AssetRow,
 } from './types.js';
+import { openDatabase, type CompatDatabase } from './sqljs-compat.js';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const DATA_DIR = join(__dirname, '../../../../data');
@@ -72,14 +72,18 @@ CREATE INDEX IF NOT EXISTS idx_asset_user ON assets(user_id, created_at);
 `;
 
 export class SqliteStore implements DataStore {
-  private db: Database.Database;
+  private db: CompatDatabase;
 
-  constructor() {
+  private constructor(db: CompatDatabase) {
+    this.db = db;
+  }
+
+  static async create(): Promise<SqliteStore> {
     ensureDirs();
-    this.db = new Database(DB_PATH);
-    this.db.pragma('journal_mode = WAL');
-    this.db.pragma('foreign_keys = ON');
-    this.db.exec(SCHEMA);
+    const db = await openDatabase(DB_PATH);
+    db.pragma('foreign_keys = ON');
+    db.exec(SCHEMA);
+    return new SqliteStore(db);
   }
 
   // -- conversations --
@@ -96,12 +100,16 @@ export class SqliteStore implements DataStore {
     ).get(id, userId) as ConversationRow | undefined) ?? null;
   }
 
-  async listConversations(userId: string, limit: number, offset: number, search?: string): Promise<PaginatedResult<ConversationRow>> {
+  async listConversations(userId: string, limit: number, offset: number, search?: string, mode?: string): Promise<PaginatedResult<ConversationRow>> {
     let sql = 'SELECT * FROM conversations WHERE user_id = ?';
     const params: unknown[] = [userId];
     if (search) {
       sql += ' AND title LIKE ?';
       params.push(`%${search}%`);
+    }
+    if (mode) {
+      sql += ' AND mode = ?';
+      params.push(mode);
     }
     sql += ' ORDER BY last_message_at DESC LIMIT ? OFFSET ?';
     params.push(limit, offset);
@@ -140,6 +148,24 @@ export class SqliteStore implements DataStore {
       content_json: m.content_json ? JSON.parse(m.content_json as string) : null,
     }));
     return { data: parsed, has_more: data.length >= limit };
+  }
+
+  async getMessage(userId: string, messageId: string): Promise<MessageRow | null> {
+    const row = this.db.prepare(
+      'SELECT * FROM messages WHERE id = ? AND user_id = ?',
+    ).get(messageId, userId) as MessageRow | undefined;
+    if (!row) return null;
+    return {
+      ...row,
+      content_json: row.content_json ? JSON.parse(row.content_json as string) : null,
+    };
+  }
+
+  async updateMessageContentJson(userId: string, messageId: string, contentJson: unknown): Promise<void> {
+    const r = this.db.prepare(
+      'UPDATE messages SET content_json = ? WHERE id = ? AND user_id = ?',
+    ).run(JSON.stringify(contentJson), messageId, userId);
+    if (r.changes === 0) throw new Error('MESSAGE_NOT_FOUND');
   }
 
   // -- favorites --
@@ -250,6 +276,16 @@ export class SqliteStore implements DataStore {
     const fullPath = join(ASSETS_DIR, storagePath);
     if (!existsSync(fullPath)) return null;
     return `/v1/assets/file/${storagePath}`;
+  }
+
+  async readAssetFileBuffer(storagePath: string): Promise<Buffer | null> {
+    const fullPath = join(ASSETS_DIR, storagePath);
+    if (!existsSync(fullPath)) return null;
+    try {
+      return readFileSync(fullPath);
+    } catch {
+      return null;
+    }
   }
 
   async deleteAssetFile(storagePath: string): Promise<void> {

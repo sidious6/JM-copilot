@@ -4,6 +4,7 @@ build/
 .env
 .env.local
 .env.production
+.env.*.local
 *.log
 .DS_Store
 thumbs.db
@@ -13,10 +14,14 @@ thumbs.db
 # Build outputs in sub-packages
 apps/*/dist/
 packages/*/dist/
+*.tsbuildinfo
 
 # Local data (SQLite DB + uploaded assets)
 data/
 *.db
+*.db-wal
+*.db-shm
+.encryption-key
 
 # IDE
 .vscode/
@@ -36,3 +41,5 @@ data/
 TEST_CASES.txt
 SELF_HOST_GUIDE.txt
 docs/plans/
+产品规划.md
+开发进度.md

@@ -4,6 +4,9 @@
   "private": true,
   "description": "Chrome/Edge sidebar extension for generating prompts for Jimeng AI",
   "scripts": {
+    "check": "node scripts/setup.mjs --check",
+    "setup": "node scripts/setup.mjs",
+    "setup:install": "node scripts/setup.mjs --install",
     "dev:extension": "pnpm --filter @aigc/extension dev",
     "dev:api": "pnpm --filter @aigc/api dev",
     "build:extension": "pnpm --filter @aigc/extension build",
@@ -14,10 +17,11 @@
     "lint": "pnpm -r lint"
   },
   "engines": {
-    "node": ">=18.0.0",
+    "node": ">=18 <23",
     "pnpm": ">=8.0.0"
   },
+  "packageManager": "pnpm@9.15.9",
   "pnpm": {
-    "onlyBuiltDependencies": ["esbuild", "better-sqlite3"]
+    "onlyBuiltDependencies": ["esbuild"]
   }
 }

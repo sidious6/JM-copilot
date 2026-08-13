@@ -2,6 +2,21 @@
 const ACTION_FILL_PROMPT = 'FILL_PROMPT';
 const ACTION_READ_PAGE_CONTEXT = 'READ_PAGE_CONTEXT';
 
+const JIMENG_PREFIX = 'https://jimeng.jianying.com/';
+
+function getJimengTabId(callback: (id: number | undefined) => void): void {
+  chrome.tabs.query({ active: true, lastFocusedWindow: true }, (activeTabs) => {
+    const a = activeTabs[0];
+    if (a?.id && typeof a.url === 'string' && a.url.startsWith(JIMENG_PREFIX)) {
+      callback(a.id);
+      return;
+    }
+    chrome.tabs.query({ url: 'https://jimeng.jianying.com/*' }, (jimengTabs) => {
+      callback(jimengTabs.find((t) => t.active)?.id ?? jimengTabs[0]?.id);
+    });
+  });
+}
+
 // Open side panel when toolbar button is clicked
 chrome.action.onClicked.addListener((tab) => {
   if (tab.id) {
@@ -39,18 +54,17 @@ function sendWithAutoInject(
   });
 }
 
-// Relay messages between side panel and content script
+// Relay messages between side panel and content script（参考图改由侧栏直拉二进制，不再经 SW）
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === ACTION_FILL_PROMPT || message.action === ACTION_READ_PAGE_CONTEXT) {
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      const tabId = tabs[0]?.id;
-      if (tabId) {
-        sendWithAutoInject(tabId, message, sendResponse);
-      } else {
-        sendResponse({ success: false, error: 'NO_ACTIVE_TAB' });
+    getJimengTabId((tabId) => {
+      if (!tabId) {
+        sendResponse({ success: false, error: 'NO_JIMENG_TAB' });
+        return;
       }
+      sendWithAutoInject(tabId, message, sendResponse);
     });
-    return true; // async response
+    return true;
   }
 });
 

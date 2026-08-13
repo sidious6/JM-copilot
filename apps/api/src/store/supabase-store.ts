@@ -28,7 +28,7 @@ export class SupabaseStore implements DataStore {
     return data as ConversationRow;
   }
 
-  async listConversations(userId: string, limit: number, offset: number, search?: string): Promise<PaginatedResult<ConversationRow>> {
+  async listConversations(userId: string, limit: number, offset: number, search?: string, mode?: string): Promise<PaginatedResult<ConversationRow>> {
     let query = supabaseAdmin
       .from('conversations')
       .select('id, mode, title, status, created_at, last_message_at')
@@ -36,6 +36,7 @@ export class SupabaseStore implements DataStore {
       .order('last_message_at', { ascending: false })
       .range(offset, offset + limit - 1);
     if (search) query = query.ilike('title', `%${search}%`);
+    if (mode) query = query.eq('mode', mode);
     const { data, error } = await query;
     if (error) throw new Error(error.message);
     return { data: (data ?? []) as ConversationRow[], has_more: (data?.length ?? 0) >= limit };
@@ -69,6 +70,28 @@ export class SupabaseStore implements DataStore {
       .order('created_at', { ascending: true })
       .limit(limit);
     return { data: (data ?? []) as MessageRow[], has_more: (data?.length ?? 0) >= limit };
+  }
+
+  async getMessage(userId: string, messageId: string): Promise<MessageRow | null> {
+    const { data, error } = await supabaseAdmin
+      .from('messages')
+      .select('id, conversation_id, user_id, role, content_text, content_json, created_at')
+      .eq('id', messageId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    return (data ?? null) as MessageRow | null;
+  }
+
+  async updateMessageContentJson(userId: string, messageId: string, contentJson: unknown): Promise<void> {
+    const { data, error } = await supabaseAdmin
+      .from('messages')
+      .update({ content_json: contentJson })
+      .eq('id', messageId)
+      .eq('user_id', userId)
+      .select('id');
+    if (error) throw new Error(error.message);
+    if (!data?.length) throw new Error('MESSAGE_NOT_FOUND');
   }
 
   // -- favorites --
@@ -170,6 +193,12 @@ export class SupabaseStore implements DataStore {
   async getAssetFileUrl(storagePath: string): Promise<string | null> {
     const { data } = await supabaseAdmin.storage.from('assets').createSignedUrl(storagePath, 3600);
     return data?.signedUrl ?? null;
+  }
+
+  async readAssetFileBuffer(storagePath: string): Promise<Buffer | null> {
+    const { data, error } = await supabaseAdmin.storage.from('assets').download(storagePath);
+    if (error || !data) return null;
+    return Buffer.from(await data.arrayBuffer());
   }
 
   async deleteAssetFile(storagePath: string): Promise<void> {

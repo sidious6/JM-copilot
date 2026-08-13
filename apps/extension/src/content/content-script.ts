@@ -1,7 +1,66 @@
-// Constants inlined to avoid ES module import (content scripts cannot use import)
+// 即梦页面 content script: 填入 Prompt、读取页面配置、注入参考图
 const JIMENG_ORIGIN = 'https://jimeng.jianying.com';
 const ACTION_FILL_PROMPT = 'FILL_PROMPT';
 const ACTION_READ_PAGE_CONTEXT = 'READ_PAGE_CONTEXT';
+const ACTION_INJECT_REFERENCE_BLOBS = 'INJECT_REFERENCE_BLOBS';
+const ACTION_SELECTOR_HEALTH = 'SELECTOR_HEALTH';
+
+// -- 集中管理的 DOM 选择器（即梦改版时只需更新此处）--
+const SEL = {
+  // 输入框
+  inputProseMirror: '.tiptap.ProseMirror[contenteditable="true"]',
+  inputProseMirrorDiv: 'div.ProseMirror[contenteditable="true"]',
+  inputTextarea: 'textarea[class*="prompt-textarea"]',
+  inputGeneric: '[contenteditable="true"]',
+  // 参考图上传
+  refUpload: '[class*="reference-upload"] input[type="file"]',
+  refGroup: '[class*="reference-group"] input[type="file"]',
+  refFileInput: 'input.file-input-tdRCSu[type="file"]',
+  refMaterial: '[class*="material"] input[type="file"][accept*="image"]',
+  // 页面配置
+  typeSelect: '[class*="type-select"] .lv-select-view-value',
+  ratioRadioGroup: '[class*="radio-group-csT79P"]',
+  ratioRadioChecked: '[class*="radio-group-csT79P"] .lv-radio-checked input[type="radio"]',
+  ratioFallbackLabel: '.lv-radio-group[role="radiogroup"] .lv-radio-checked .label-l6Zq3t',
+  resolutionSelect: '[role="combobox"][class*="resolution-select"]',
+  agentSettingsPanel: '.agentic-settings-panel-PW6SXt',
+  toolbarButton: '[class*="toolbar-button-FhFnQ_"]',
+  toolbarButtonGeneric: '[class*="toolbar-button"]',
+  buttonText: '[class*="button-text"]',
+  modelSelect: '[class*="model-select"] span',
+  toolbarSelect: '[class*="toolbar-select"] .lv-select-view-value',
+} as const;
+
+// 健康检查：验证关键选择器是否能匹配到 DOM 元素
+function checkSelectorHealth(): { healthy: boolean; failed: string[] } {
+  const critical: Array<{ name: string; selectors: string[] }> = [
+    { name: 'inputBox', selectors: [SEL.inputProseMirror, SEL.inputProseMirrorDiv, SEL.inputTextarea, SEL.inputGeneric] },
+    { name: 'typeSelect', selectors: [SEL.typeSelect] },
+  ];
+  const failed: string[] = [];
+  for (const group of critical) {
+    const found = group.selectors.some((s) => document.querySelector(s) !== null);
+    if (!found) failed.push(group.name);
+  }
+  return { healthy: failed.length === 0, failed };
+}
+
+let healthCheckDone = false;
+function runHealthCheckOnce(): void {
+  if (healthCheckDone) return;
+  healthCheckDone = true;
+  setTimeout(() => {
+    const result = checkSelectorHealth();
+    if (!result.healthy) {
+      try {
+        chrome.runtime.sendMessage({
+          action: ACTION_SELECTOR_HEALTH,
+          payload: { healthy: false, failed: result.failed },
+        });
+      } catch { /* extension context invalid */ }
+    }
+  }, 3000);
+}
 
 interface FillCommand {
   mode: string;
@@ -143,6 +202,7 @@ function expandPanelAndReadConfig(): Promise<{ aspectRatio: string; resolution: 
 // Only run on Jimeng pages
 if (window.location.origin === JIMENG_ORIGIN) {
   setupPanelObserver();
+  runHealthCheckOnce();
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message.action === ACTION_FILL_PROMPT) {
@@ -157,7 +217,137 @@ if (window.location.origin === JIMENG_ORIGIN) {
       });
       return true; // keep message channel open for async sendResponse
     }
+    if (message.action === ACTION_INJECT_REFERENCE_BLOBS) {
+      const p = message.payload as {
+        encoding?: string;
+        items?: Array<{ buf?: ArrayBuffer; b64?: string; type?: string }>;
+      };
+      const raw = p.items ?? [];
+      let normalized: Array<{ buf: ArrayBuffer; type: string }>;
+      if (p.encoding === 'base64') {
+        normalized = raw.map((it) => ({
+          buf: it.b64 ? base64ToArrayBuffer(it.b64) : new ArrayBuffer(0),
+          type: it.type?.startsWith('image/') ? it.type : 'image/jpeg',
+        }));
+      } else {
+        normalized = raw.map((it) => ({
+          buf: it.buf ?? new ArrayBuffer(0),
+          type: it.type?.startsWith('image/') ? it.type! : 'image/jpeg',
+        }));
+      }
+      injectReferenceFilesFromBuffers(normalized).then(sendResponse);
+      return true;
+    }
   });
+}
+
+function locateReferenceFileInput(): HTMLInputElement | null {
+  const selectors = [
+    '[class*="reference-upload"] input[type="file"]',
+    '[class*="reference-group"] input[type="file"]',
+    'input.file-input-tdRCSu[type="file"]',
+    '[class*="reference-item"] input[type="file"][accept*="image"]',
+    '[class*="material"] input[type="file"][accept*="image"]',
+    '[class*="upload"] input[type="file"][accept*="image"]',
+  ];
+  for (const sel of selectors) {
+    const el = document.querySelector<HTMLInputElement>(sel);
+    if (el) return el;
+  }
+  const panels = document.querySelectorAll('[class*="reference"], [class*="Reference"], [class*="material-panel"]');
+  for (const panel of panels) {
+    const inp = panel.querySelector<HTMLInputElement>('input[type="file"][accept*="image"]');
+    if (inp) return inp;
+  }
+  return null;
+}
+
+function base64ToArrayBuffer(b64: string): ArrayBuffer {
+  const binary = atob(b64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+function extFromMime(mime: string): string {
+  if (mime.includes('png')) return 'png';
+  if (mime.includes('webp')) return 'webp';
+  if (mime.includes('gif')) return 'gif';
+  return 'jpg';
+}
+
+async function injectReferenceFilesFromBuffers(
+  items: Array<{ buf: ArrayBuffer; type: string }>,
+): Promise<{ success: boolean; error?: string }> {
+  if (items.length === 0) return { success: false, error: 'NO_ITEMS' };
+  const input = locateReferenceFileInput();
+  if (!input) return { success: false, error: 'REFERENCE_INPUT_NOT_FOUND' };
+  try {
+    input.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+    input.focus?.();
+    await waitFrame();
+
+    const files: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if ((item.buf?.byteLength ?? 0) === 0) {
+        return { success: false, error: 'BUFFER_EMPTY' };
+      }
+      const ab = item.buf.slice(0);
+      const mime = item.type.startsWith('image/') ? item.type : 'image/jpeg';
+      const ext = extFromMime(mime);
+      const blob = new Blob([ab], { type: mime });
+      const file = new File([blob], `copilot-ref-${i}.${ext}`, {
+        type: mime,
+        lastModified: Date.now(),
+      });
+      if (file.size === 0) {
+        return { success: false, error: 'FILE_BUILD_FAILED' };
+      }
+      files.push(file);
+    }
+
+    try {
+      input.value = '';
+    } catch {
+      /* 部分环境只读，忽略 */
+    }
+
+    const dt = new DataTransfer();
+    for (const f of files) {
+      dt.items.add(f);
+    }
+    const nativeFiles = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files')?.set;
+    if (nativeFiles) {
+      nativeFiles.call(input, dt.files);
+    } else {
+      input.files = dt.files;
+    }
+
+    const n = input.files?.length ?? 0;
+    if (n === 0) {
+      return { success: false, error: 'FILES_NOT_HELD' };
+    }
+    for (let i = 0; i < n; i++) {
+      if (input.files![i].size === 0) {
+        return { success: false, error: 'EMPTY_FILE' };
+      }
+    }
+
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    try {
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true }));
+    } catch {
+      /* ignore */
+    }
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    return { success: true };
+  } catch (e) {
+    return { success: false, error: String(e) };
+  }
 }
 
 async function attemptFill(command: FillCommand): Promise<{ success: boolean; error?: string }> {

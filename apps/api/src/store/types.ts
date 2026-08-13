@@ -16,7 +16,7 @@ export interface ConversationRow {
 export interface MessageRow {
   id: string;
   conversation_id: string;
-  user_id: string;
+  user_id?: string;
   role: string;
   content_text: string;
   content_json: unknown;
@@ -67,12 +67,14 @@ export interface AssetRow {
 export interface DataStore {
   createConversation(id: string, userId: string, mode: string, title: string): Promise<void>;
   getConversation(userId: string, id: string): Promise<ConversationRow | null>;
-  listConversations(userId: string, limit: number, offset: number, search?: string): Promise<PaginatedResult<ConversationRow>>;
+  listConversations(userId: string, limit: number, offset: number, search?: string, mode?: string): Promise<PaginatedResult<ConversationRow>>;
   updateConversation(id: string, updates: Partial<Pick<ConversationRow, 'status' | 'last_message_at'>>): Promise<void>;
   deleteConversation(userId: string, id: string): Promise<void>;
 
   createMessage(id: string, conversationId: string, userId: string, role: string, contentText: string, contentJson?: unknown): Promise<void>;
   listMessages(conversationId: string, limit: number): Promise<PaginatedResult<MessageRow>>;
+  getMessage(userId: string, messageId: string): Promise<MessageRow | null>;
+  updateMessageContentJson(userId: string, messageId: string, contentJson: unknown): Promise<void>;
 
   addFavorite(userId: string, messageId: string): Promise<{ id: string }>;
   listFavorites(userId: string, limit: number, offset: number): Promise<PaginatedResult<FavoriteWithMessage>>;
@@ -89,5 +91,6 @@ export interface DataStore {
 
   uploadAssetFile(storagePath: string, buffer: Buffer, contentType: string): Promise<void>;
   getAssetFileUrl(storagePath: string): Promise<string | null>;
+  readAssetFileBuffer(storagePath: string): Promise<Buffer | null>;
   deleteAssetFile(storagePath: string): Promise<void>;
 }

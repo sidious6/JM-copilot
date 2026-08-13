@@ -46,21 +46,21 @@ export function VariantGrid({ baseStyle, params, variants, lang, mode }: Props) 
   return (
     <div className="space-y-2">
       {/* 基底风格 */}
-      <section className="p-2 bg-gradient-to-br from-blue-50 to-cyan-50 rounded-lg">
-        <p className="text-[10px] text-[#0061FF] mb-0.5">基底风格</p>
-        <p className="text-xs text-gray-800">{baseStyle}</p>
+      <section className="p-3 rounded-[var(--radius-sm)]" style={{ backgroundColor: 'var(--accent-subtle)' }}>
+        <p className="text-[10px] font-semibold mb-1 tracking-wide uppercase" style={{ color: 'var(--accent-text)', fontFamily: 'var(--font-display)' }}>基底风格</p>
+        <p className="text-[12px] whitespace-pre-wrap leading-relaxed" style={{ color: 'var(--text-primary)' }}>{baseStyle}</p>
       </section>
 
       {/* 参数建议 */}
       {params && (
-        <section className="p-2 bg-gradient-to-br from-emerald-50 to-teal-50 rounded-lg">
-          <p className="text-[10px] text-emerald-500 mb-0.5">参数建议</p>
-          <p className="text-xs text-gray-800">{params}</p>
+        <section className="p-3 rounded-[var(--radius-sm)]" style={{ backgroundColor: 'var(--sage-subtle)' }}>
+          <p className="text-[10px] font-semibold mb-1 tracking-wide uppercase" style={{ color: 'var(--sage)', fontFamily: 'var(--font-display)' }}>参数建议</p>
+          <p className="text-[12px] whitespace-pre-wrap leading-relaxed" style={{ color: 'var(--text-primary)' }}>{params}</p>
         </section>
       )}
 
       {/* 变体网格 */}
-      <p className="text-[10px] text-[#64748b] font-medium px-0.5">
+      <p className="text-[10px] font-semibold px-0.5 tracking-wide" style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-display)' }}>
         变体 ({variants.length})
       </p>
       <div className="grid grid-cols-1 gap-2">
@@ -69,32 +69,37 @@ export function VariantGrid({ baseStyle, params, variants, lang, mode }: Props) 
           return (
             <section
               key={i}
-              className="p-2 bg-gradient-to-br from-violet-50 to-indigo-50 rounded-lg border border-violet-100/60"
+              className="p-2.5 rounded-[var(--radius-sm)] stagger-child"
+              style={{ backgroundColor: 'var(--violet-subtle)', border: '1px solid var(--border)', animationDelay: `${i * 50}ms` }}
             >
-              <div className="flex items-center gap-1.5 mb-1">
-                <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#0061FF]/10 text-[#0061FF] text-[8px] font-bold">
+              <div className="flex items-center gap-2 mb-1">
+                <span
+                  className="inline-flex items-center justify-center w-5 h-5 rounded-full text-[9px] font-bold"
+                  style={{ backgroundColor: 'var(--violet)', color: 'var(--text-inverse)' }}
+                >
                   {i + 1}
                 </span>
-                <span className="text-[10px] font-medium text-[#0061FF]">{v.label}</span>
+                <span className="text-[10px] font-semibold" style={{ color: 'var(--violet-text)', fontFamily: 'var(--font-display)' }}>{v.label}</span>
               </div>
-              <p className="text-xs text-gray-800 whitespace-pre-wrap leading-relaxed mb-1.5">
+              <p className="text-[12px] whitespace-pre-wrap leading-relaxed mb-1.5" style={{ color: 'var(--text-primary)' }}>
                 {r.prompt}
               </p>
               {r.negative && (
-                <p className="text-[10px] text-pink-600 mb-1.5">
+                <p className="text-[10px] mb-1.5" style={{ color: 'var(--rose)' }}>
                   <span className="font-medium">不希望出现：</span>{r.negative}
                 </p>
               )}
-              <div className="flex gap-1">
+              <div className="flex gap-2">
                 <button
                   onClick={() => handleFill(v)}
-                  className="px-2 py-0.5 text-[10px] text-white bg-gradient-to-r from-[#0061FF] to-[#60EFFF] rounded hover:shadow-sm transition-all"
+                  className="btn-gradient px-3 py-1 text-[10px] rounded-[var(--radius-sm)]"
                 >
                   填入即梦
                 </button>
                 <button
                   onClick={() => handleCopy(v)}
-                  className="px-2 py-0.5 text-[10px] text-[#0061FF] border border-[#0061FF]/20 rounded hover:bg-blue-50"
+                  className="px-3 py-1 text-[10px] font-medium rounded-[var(--radius-sm)]"
+                  style={{ color: 'var(--accent-text)', border: '1px solid var(--border)' }}
                 >
                   复制
                 </button>

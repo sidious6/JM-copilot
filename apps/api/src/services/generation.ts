@@ -1,15 +1,13 @@
 import type { Response } from 'express';
 import { v4 as uuid } from 'uuid';
+import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { getArkClient } from '../lib/ark.js';
 import type { DataStore } from '../store/index.js';
 import { logger } from '../lib/logger.js';
-import { buildSystemPrompt, buildUserMessage, buildVariantSystemPrompt, buildVariantUserMessage } from '../prompts/system.js';
-import type { GenerationMode, BilingualResult, PageContext, VariantResult } from '@aigc/shared';
-
-interface ChatMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: string;
-}
+import { buildSystemPrompt, buildUserMessage, buildCanvasSystemPrompt, buildVariantSystemPrompt, buildVariantUserMessage } from '../prompts/system.js';
+import { normalizeGenerationMode, type GenerationMode, type BilingualResult, type PageContext, type VariantResult } from '@aigc/shared';
+import { buildUserContentWithVision, messageRowToChatParam } from './vision-content.js';
+import { reviewCompliance } from './compliance.js';
 
 export interface GenerationContext {
   store: DataStore;
@@ -38,8 +36,9 @@ export async function streamGeneration(
   res: Response,
   userId: string,
   conversationId: string,
-  messages: ChatMessage[],
+  messages: ChatCompletionMessageParam[],
   ctx: GenerationContext,
+  mode?: GenerationMode,
 ): Promise<void> {
   const store = ctx.store;
   const messageId = uuid();
@@ -74,6 +73,19 @@ export async function streamGeneration(
       en: { prompt: fullContent, negative: '', params: '' },
     };
     const finalResult = result ?? fallbackResult;
+
+    // Compliance review
+    let complianceData = null;
+    if (finalResult && mode !== 'canvas') {
+      try {
+        res.write(`data: ${JSON.stringify({ type: 'compliance.start' })}\n\n`);
+        const compliance = await reviewCompliance(finalResult, mode ?? 'image', ctx);
+        complianceData = compliance;
+        res.write(`data: ${JSON.stringify({ type: 'compliance.end', compliance })}\n\n`);
+      } catch (err) {
+        logger.warn({ traceId, err }, 'compliance.skipped');
+      }
+    }
 
     await store.createMessage(messageId, conversationId, userId, 'assistant', fullContent, finalResult);
     await store.updateConversation(conversationId, { status: 'finished', last_message_at: new Date().toISOString() });
@@ -113,6 +125,7 @@ export async function createAndGenerate(
   assetIds?: string[],
   pageContext?: PageContext,
   onConversationCreated?: (conversationId: string) => void,
+  canvasContext?: string,
 ): Promise<void> {
   const store = ctx.store;
   const conversationId = uuid();
@@ -127,7 +140,7 @@ export async function createAndGenerate(
     const valid = assets.filter(Boolean) as import('../store/types.js').AssetRow[];
     if (valid.length > 0) {
       assetInfo = valid.map((a, i) =>
-        `参考图${i + 1}: ${a.mime}, ${a.width || '?'}x${a.height || '?'}, ${Math.round((a.size_bytes || 0) / 1024)}KB`,
+        `第${i + 1}张参考图（在即梦正文中对应 @图片${i + 1}）: ${a.mime}, ${a.width || '?'}x${a.height || '?'}, ${Math.round((a.size_bytes || 0) / 1024)}KB`,
       ).join('\n');
     }
   }
@@ -136,9 +149,16 @@ export async function createAndGenerate(
   await store.createMessage(userMessageId, conversationId, userId, 'user', userContent,
     assetIds && assetIds.length > 0 ? { asset_ids: assetIds } : null);
 
-  const messages: ChatMessage[] = [
-    { role: 'system', content: buildSystemPrompt(mode, pageContext) },
-    { role: 'user', content: userContent },
+  const userPayload = await buildUserContentWithVision(store, userId, assetIds, userContent);
+  const hasReferenceImages = Boolean(assetIds && assetIds.length > 0);
+
+  const systemContent = mode === 'canvas'
+    ? buildCanvasSystemPrompt(canvasContext)
+    : buildSystemPrompt(mode, pageContext, { hasReferenceImages });
+
+  const messages: ChatCompletionMessageParam[] = [
+    { role: 'system', content: systemContent },
+    { role: 'user', content: userPayload },
   ];
 
   res.setHeader('Content-Type', 'text/event-stream');
@@ -147,7 +167,7 @@ export async function createAndGenerate(
   res.setHeader('X-Conversation-Id', conversationId);
   res.flushHeaders();
 
-  await streamGeneration(res, userId, conversationId, messages, ctx);
+  await streamGeneration(res, userId, conversationId, messages, ctx, mode);
 }
 
 export async function continueConversation(
@@ -157,6 +177,7 @@ export async function continueConversation(
   content: string,
   ctx: GenerationContext,
   intent?: string,
+  canvasContext?: string,
 ): Promise<void> {
   const store = ctx.store;
 
@@ -174,13 +195,24 @@ export async function continueConversation(
 
   const { data: history } = await store.listMessages(conversationId, 20);
 
-  const mode = conv.mode as GenerationMode;
-  const messages: ChatMessage[] = [
-    { role: 'system', content: buildSystemPrompt(mode) },
-    ...history.map((m) => ({
-      role: m.role as 'user' | 'assistant',
-      content: m.content_text,
-    })),
+  const mode = normalizeGenerationMode(conv.mode);
+  const hasReferenceImages = history.some((m) => {
+    if (m.role !== 'user') return false;
+    const j = m.content_json as { asset_ids?: string[] } | null;
+    return Boolean(j?.asset_ids?.length);
+  });
+  const historyParams = await Promise.all(
+    history.map((m) => messageRowToChatParam(store, userId, m)),
+  );
+
+  // canvas 模式使用专用 system prompt，携带当前画布上下文
+  const systemContent = mode === 'canvas'
+    ? buildCanvasSystemPrompt(canvasContext)
+    : buildSystemPrompt(mode, undefined, { hasReferenceImages });
+
+  const messages: ChatCompletionMessageParam[] = [
+    { role: 'system', content: systemContent },
+    ...historyParams,
   ];
 
   res.setHeader('Content-Type', 'text/event-stream');
@@ -188,7 +220,7 @@ export async function continueConversation(
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders();
 
-  await streamGeneration(res, userId, conversationId, messages, ctx);
+  await streamGeneration(res, userId, conversationId, messages, ctx, mode);
 }
 
 // 解析变体生成结果
@@ -215,6 +247,7 @@ export async function createAndGenerateVariant(
   baseDescription: string,
   variantLabels: string[],
   ctx: GenerationContext,
+  assetIds?: string[],
   pageContext?: PageContext,
   onConversationCreated?: (conversationId: string) => void,
 ): Promise<void> {
@@ -224,15 +257,30 @@ export async function createAndGenerateVariant(
   const messageId = uuid();
   const traceId = uuid();
 
-  await store.createConversation(conversationId, userId, 'text2img', baseDescription.slice(0, 50));
+  await store.createConversation(conversationId, userId, 'image', baseDescription.slice(0, 50));
   onConversationCreated?.(conversationId);
 
-  const userContent = buildVariantUserMessage(baseDescription, variantLabels);
-  await store.createMessage(userMessageId, conversationId, userId, 'user', userContent, null);
+  let assetInfo = '';
+  if (assetIds && assetIds.length > 0) {
+    const assets = await Promise.all(assetIds.map(id => store.getAsset(userId, id)));
+    const valid = assets.filter(Boolean) as import('../store/types.js').AssetRow[];
+    if (valid.length > 0) {
+      assetInfo = valid.map((a, i) =>
+        `第${i + 1}张参考图（在即梦正文中对应 @图片${i + 1}）: ${a.mime}, ${a.width || '?'}x${a.height || '?'}, ${Math.round((a.size_bytes || 0) / 1024)}KB`,
+      ).join('\n');
+    }
+  }
 
-  const messages: ChatMessage[] = [
-    { role: 'system', content: buildVariantSystemPrompt(variantLabels, pageContext) },
-    { role: 'user', content: userContent },
+  const userContent = buildVariantUserMessage(baseDescription, variantLabels, assetInfo);
+  await store.createMessage(userMessageId, conversationId, userId, 'user', userContent,
+    assetIds && assetIds.length > 0 ? { asset_ids: assetIds } : null);
+
+  const userPayload = await buildUserContentWithVision(store, userId, assetIds, userContent);
+  const hasReferenceImages = Boolean(assetIds && assetIds.length > 0);
+
+  const messages: ChatCompletionMessageParam[] = [
+    { role: 'system', content: buildVariantSystemPrompt(variantLabels, pageContext, hasReferenceImages) },
+    { role: 'user', content: userPayload },
   ];
 
   res.setHeader('Content-Type', 'text/event-stream');

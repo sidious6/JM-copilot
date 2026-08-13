@@ -1,43 +1,49 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
-import { GENERATION_MODES, MODE_LABELS, MSG_ACTIONS, TEXT2IMG_SUB_MODE_LABELS } from '@aigc/shared';
-import type { BilingualResult, PageContext, ShotItem, SuggestionItem, Text2ImgSubMode, VariantItem } from '@aigc/shared';
-import { addFavorite, uploadAsset, deleteAsset, startVariantGeneration } from '@/lib/api';
-import type { AssetItem } from '@/lib/api';
+import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  GENERATION_MODES,
+  MODE_LABELS,
+  MSG_ACTIONS,
+  normalizeGenerationMode,
+  TEXT2IMG_SUB_MODE_LABELS,
+} from '@aigc/shared';
+import type { BilingualResult, ShotItem, SuggestionItem, Text2ImgSubMode } from '@aigc/shared';
+import { resolveAssetPublicUrl, getApiKeyConfig } from '@/lib/config';
+import { addFavorite, fetchArkServerHints } from '@/lib/api';
 import { useToast } from '@/contexts/ToastContext';
 import { useGeneration } from '@/contexts/GenerationContext';
+import { shotImageUrlMapFromMessages, shotImageAssetIdsFromMessages } from '@/lib/assistant-message';
+import { ShotPreviewImage } from '@/components/ShotPreviewImage';
+import { useLanguage } from '@/contexts/LanguageContext';
+import { PromptDiffModal } from '@/components/PromptDiffModal';
+import { ComplianceCard } from '@/components/ComplianceCard';
 import { VariantInput } from './VariantInput';
 import { VariantGrid } from './VariantGrid';
-
-type Lang = 'zh' | 'en';
+import { useAssets } from './hooks/useAssets';
+import { useVariant } from './hooks/useVariant';
+import { useShotImages, shotPreviewKey } from './hooks/useShotImages';
+import { useJimengFill } from './hooks/useJimengFill';
 
 export function GeneratePage() {
   const { toast } = useToast();
   const gen = useGeneration();
+  const navigate = useNavigate();
+  const { lang, setLang } = useLanguage();
 
-  // local-only input state (not shared globally)
+  // local-only input state
   const [promptBrief, setPromptBrief] = useState('');
   const [assetText, setAssetText] = useState('');
-  const [lang, setLang] = useState<Lang>('zh');
   const [chatInput, setChatInput] = useState('');
 
   // per-message favorite tracking
   const [favoritedMap, setFavoritedMap] = useState<Record<string, boolean>>({});
   const [favoritingId, setFavoritingId] = useState<string | null>(null);
-
-  // asset state
-  const [assets, setAssets] = useState<AssetItem[]>([]);
-  const [uploading, setUploading] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [dragOver, setDragOver] = useState(false);
-
-  // page context
-  const [pageContext, setPageContext] = useState<PageContext | null>(null);
+  const [justFavorited, setJustFavorited] = useState<string | null>(null);
+  const [diffPair, setDiffPair] = useState<{ oldText: string; newText: string; oldLabel: string; newLabel: string } | null>(null);
 
   // variant sub-mode
   const [subMode, setSubMode] = useState<Text2ImgSubMode>('standard');
-  const [variantLoading, setVariantLoading] = useState(false);
-  const [variantStreamText, setVariantStreamText] = useState('');
-  const [variantResult, setVariantResult] = useState<{ baseStyle: string; params?: string; variants: VariantItem[] } | null>(null);
+  const [needsModel, setNeedsModel] = useState(false);
 
   // auto-scroll
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -46,8 +52,22 @@ export function GeneratePage() {
   }, []);
 
   // aliases from context
-  const { loading, streamText, messages, conversationId, mode, disconnected } = gen;
+  const { loading, streamText, messages, conversationId, mode, disconnected, mergeAssistantShotImage, complianceLoading, complianceResult } = gen;
   const inConversation = conversationId !== null || messages.length > 0;
+
+  const shotImageUrls = useMemo(() => shotImageUrlMapFromMessages(messages), [messages]);
+  const shotImageAssetIds = useMemo(() => shotImageAssetIdsFromMessages(messages), [messages]);
+
+  // hooks
+  const {
+    assets, assetPreviewUrls, messageAssetUrls, uploading, dragOver, setDragOver,
+    fileInputRef, handleUploadFiles, handleRemoveAsset, handleDrop, resetAssets,
+  } = useAssets(messages);
+  const { variantLoading, variantStreamText, variantResult, pageContext, setPageContext, handleVariantGenerate, resetVariant } = useVariant(assets);
+  const { shotImageLoading, handleGenerateShotImage } = useShotImages(conversationId, mergeAssistantShotImage);
+  const { handleCopyMessage, handleFillMessage } = useJimengFill(mode, messages, assets, shotImageUrls, shotImageAssetIds);
+
+  const isVariantMode = mode === 'image' && subMode === 'variant';
 
   // read Jimeng page context
   const fetchPageContext = useCallback(() => {
@@ -61,13 +81,31 @@ export function GeneratePage() {
     );
   }, []);
 
+  // first-run: prompt to configure model if neither extension storage nor server .env has a key
+  useEffect(() => {
+    void (async () => {
+      const cfg = await getApiKeyConfig();
+      const localReady = Boolean((cfg.apiKey || /11434/.test(cfg.apiBaseUrl)) && cfg.apiModel);
+      if (localReady) {
+        setNeedsModel(false);
+        return;
+      }
+      try {
+        const h = await fetchArkServerHints();
+        setNeedsModel(!(h.has_server_api_key && h.model));
+      } catch {
+        setNeedsModel(true);
+      }
+    })();
+  }, []);
+
   // apply preset on mount
   useEffect(() => {
     fetchPageContext();
     chrome.storage.local.get('apply_preset', (preset) => {
       const p = preset.apply_preset;
       if (p) {
-        gen.setMode(p.mode || 'text2img');
+        gen.setMode(normalizeGenerationMode(p.mode));
         if (p.prompt_brief) setPromptBrief(p.prompt_brief);
         if (p.asset_text) setAssetText(p.asset_text);
         chrome.storage.local.remove('apply_preset');
@@ -84,9 +122,47 @@ export function GeneratePage() {
     gen.reset();
     setFavoritedMap({});
     setChatInput('');
-  }, [gen]);
+    resetAssets();
+  }, [gen, resetAssets]);
+
+  const handleOpenInCanvas = useCallback(async (shots: ShotItem[]) => {
+    const { useCanvasStore } = await import('@/pages/canvas/store/canvas-store');
+    const store = useCanvasStore.getState();
+    await store.archiveCurrentAndReset();
+    shots.forEach((shot, i) => {
+      const id = store.addShot({ x: 50 + (i % 4) * 280, y: 50 + Math.floor(i / 4) * 320 });
+      store.updateShot(id, {
+        shotNumber: shot.shot,
+        scale: shot.scale,
+        camera: shot.camera,
+        description: shot.description,
+        voiceover: shot.voiceover,
+        sound: shot.sound,
+        duration: shot.duration,
+      });
+    });
+    const shotNodes = store.getShotNodes();
+    const sorted = [...shotNodes].sort((a, b) =>
+      (a.data as { shotNumber: number }).shotNumber - (b.data as { shotNumber: number }).shotNumber,
+    );
+    for (let i = 0; i < sorted.length - 1; i++) {
+      store.onConnect({
+        source: sorted[i].id,
+        target: sorted[i + 1].id,
+        sourceHandle: null,
+        targetHandle: null,
+      });
+    }
+    store.save();
+    navigate('/canvas');
+  }, [navigate]);
 
   const handleGenerate = useCallback(() => {
+    if (needsModel) {
+      toast('请先在设置里配置模型（API Key + Model，或使用 Ollama 预设）', 'error');
+      navigate('/settings');
+      return;
+    }
     if (!promptBrief.trim()) {
       toast('请输入需求描述', 'error');
       return;
@@ -99,7 +175,7 @@ export function GeneratePage() {
         gen.generate(promptBrief.trim(), assetText.trim() || undefined, assets.map(a => a.id), ctx || undefined);
       },
     );
-  }, [promptBrief, assetText, assets, pageContext, gen, toast]);
+  }, [promptBrief, assetText, assets, pageContext, gen, toast, needsModel, navigate]);
 
   const handleChat = useCallback((text: string, intent?: string) => {
     gen.chat(text, intent);
@@ -110,67 +186,14 @@ export function GeneratePage() {
     await gen.recover();
     toast('已恢复最新结果', 'success');
   }, [gen, toast]);
-  const formatShotsText = useCallback((shots: ShotItem[] | undefined, isZh: boolean) => {
-    if (!shots || shots.length === 0) return '';
-    return shots.map((s) => {
-      const lines = isZh
-        ? [`[镜头${s.shot}] ${s.description}`, `景别: ${s.scale} | 运镜: ${s.camera} | 时长: ${s.duration}`]
-        : [`[Shot ${s.shot}] ${s.description}`, `Scale: ${s.scale} | Camera: ${s.camera} | Duration: ${s.duration}`];
-      if (s.voiceover) {
-        lines.push(`${isZh ? '旁白' : 'Voiceover'}: ${s.voiceover}`);
-      }
-      if (s.sound) {
-        lines.push(`${isZh ? '音乐/音效' : 'Sound'}: ${s.sound}`);
-      }
-      return lines.join('\n');
-    }).join('\n\n');
-  }, []);
-
-  const buildCopyText = useCallback((r: BilingualResult[keyof BilingualResult]) => {
-    const isZh = lang === 'zh';
-    const parts = [r.prompt];
-    if (r.shots && r.shots.length > 0) {
-      parts.push(`\n${isZh ? '--- 分镜 ---' : '--- Storyboard ---'}\n${formatShotsText(r.shots, isZh)}`);
-    }
-    if (r.negative) parts.push(`\n${isZh ? '不希望出现：' : 'Negative:'} ${r.negative}`);
-    if (r.params) parts.push(`\n${isZh ? '参数建议：' : 'Params:'} ${r.params}`);
-    return parts.filter(Boolean).join('\n');
-  }, [lang, formatShotsText]);
-
-  const handleCopyMessage = useCallback((result: BilingualResult) => {
-    navigator.clipboard.writeText(buildCopyText(result[lang])).then(() => toast('已复制', 'success'));
-  }, [lang, toast, buildCopyText]);
-
-  const handleFillMessage = useCallback((result: BilingualResult) => {
-    const r = result[lang];
-    const isZh = lang === 'zh';
-    let fullPrompt = r.prompt;
-    if (r.shots && r.shots.length > 0) {
-      fullPrompt += `\n\n${formatShotsText(r.shots, isZh)}`;
-    }
-    chrome.runtime.sendMessage(
-      {
-        action: MSG_ACTIONS.FILL_PROMPT,
-        payload: { mode, prompt: fullPrompt, negative: r.negative, params: r.params },
-      },
-      (response) => {
-        if (response?.success) {
-          toast('已填入即梦', 'success');
-        } else {
-          navigator.clipboard.writeText(buildCopyText(r)).then(() => {
-            toast('填入失败，已复制到剪贴板，请手动粘贴到即梦输入框', 'info');
-          });
-        }
-      },
-    );
-  }, [lang, mode, toast, formatShotsText, buildCopyText]);
-
   const handleFavoriteMessage = useCallback(async (messageId: string) => {
     if (favoritedMap[messageId] || favoritingId) return;
     setFavoritingId(messageId);
     try {
       await addFavorite(messageId);
       setFavoritedMap((prev) => ({ ...prev, [messageId]: true }));
+      setJustFavorited(messageId);
+      setTimeout(() => setJustFavorited(null), 500);
       toast('已收藏', 'success');
     } catch {
       toast('收藏失败', 'error');
@@ -179,185 +202,193 @@ export function GeneratePage() {
     }
   }, [favoritedMap, favoritingId, toast]);
 
-  // asset upload
-  const handleUploadFiles = useCallback(async (files: FileList | File[]) => {
-    const fileArr = Array.from(files).filter((f) => f.type.startsWith('image/'));
-    if (fileArr.length === 0) return;
-    setUploading(true);
-    try {
-      const results = await Promise.all(fileArr.map((f) => uploadAsset(f)));
-      setAssets((prev) => [...prev, ...results]);
-      toast(`已上传 ${results.length} 张参考图`, 'success');
-    } catch {
-      toast('上传失败', 'error');
-    } finally {
-      setUploading(false);
-    }
-  }, [toast]);
-
-  const handleRemoveAsset = useCallback(async (id: string) => {
-    try {
-      await deleteAsset(id);
-      setAssets((prev) => prev.filter((a) => a.id !== id));
-    } catch {
-      toast('删除失败', 'error');
-    }
-  }, [toast]);
-
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    setDragOver(false);
-    if (e.dataTransfer.files.length > 0) {
-      handleUploadFiles(e.dataTransfer.files);
-    }
-  }, [handleUploadFiles]);
-
-  const isImgMode = mode === 'img2img' || mode === 'img2video';
-  const isVariantMode = mode === 'text2img' && subMode === 'variant';
-
-  const handleVariantGenerate = useCallback((baseDescription: string, labels: string[]) => {
-    setVariantLoading(true);
-    setVariantStreamText('');
-    setVariantResult(null);
-
-    chrome.runtime.sendMessage(
-      { action: MSG_ACTIONS.READ_PAGE_CONTEXT },
-      (response) => {
-        const ctx = response?.success ? response.context : pageContext;
-        if (ctx) setPageContext(ctx);
-
-        startVariantGeneration(
-          baseDescription,
-          labels,
-          (event) => {
-            if (event.type === 'message.delta') {
-              setVariantStreamText(prev => prev + event.delta);
-            } else if (event.type === 'message.end') {
-              const r = event.result;
-              if (r?.zh?.variants) {
-                setVariantResult({
-                  baseStyle: r.zh.prompt,
-                  params: r.zh.params || undefined,
-                  variants: r.zh.variants,
-                });
-              }
-              setVariantStreamText('');
-              setVariantLoading(false);
-            } else if (event.type === 'error') {
-              toast(event.message || '生成失败', 'error');
-              setVariantLoading(false);
-            }
-          },
-          () => setVariantLoading(false),
-          (err) => { toast(err || '网络错误', 'error'); setVariantLoading(false); },
-          ctx as Record<string, string | undefined> | undefined,
-        );
-      },
-    );
-  }, [pageContext, toast]);
-
   // -- Render: result card for a single assistant message --
   const renderResultCard = (result: BilingualResult, messageId: string) => {
     const r = result[lang];
     const isFav = favoritedMap[messageId];
     const isFaving = favoritingId === messageId;
+    const isVideo = mode === 'video';
+
+    const assistantMsgs = messages.filter((m) => m.role === 'assistant' && m.content_json);
+    const myIdx = assistantMsgs.findIndex((m) => m.id === messageId);
+    const prevAssistant = myIdx > 0 ? assistantMsgs[myIdx - 1] : null;
 
     return (
-      <div className="space-y-2">
+      <div className="space-y-2 animate-fade-in-up">
         {/* Prompt / Overview */}
-        <section className="p-2 bg-gradient-to-br from-blue-50 to-cyan-50 rounded-lg">
-          <p className="text-[10px] text-[#0061FF] mb-0.5">
+        <section
+          className="p-3 rounded-[var(--radius-md)]"
+          style={{ backgroundColor: 'var(--accent-subtle)' }}
+        >
+          <p className="text-[10px] font-semibold mb-1 tracking-wide uppercase" style={{ color: 'var(--accent-text)', fontFamily: 'var(--font-display)' }}>
             {r.shots && r.shots.length > 0
               ? (lang === 'zh' ? '总述' : 'Overview')
               : 'Prompt'}
           </p>
-          <p className="text-xs text-gray-800 whitespace-pre-wrap">{r.prompt}</p>
+          <p className="text-[13px] whitespace-pre-wrap leading-relaxed" style={{ color: 'var(--text-primary)' }}>{r.prompt}</p>
         </section>
 
         {/* Storyboard shots */}
         {r.shots && r.shots.length > 0 && (
           <div className="space-y-1.5">
-            <p className="text-[10px] text-[#64748b] font-medium px-0.5">
+            <p className="text-[10px] font-semibold px-1 tracking-wide" style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-display)' }}>
               {lang === 'zh' ? `分镜 (${r.shots.length})` : `Storyboard (${r.shots.length})`}
             </p>
-            {r.shots.map((shot) => (
+            {r.shots.map((shot, idx) => {
+              const sk = shotPreviewKey(messageId, shot.shot);
+              return (
               <section
                 key={shot.shot}
-                className="p-2 bg-gradient-to-br from-violet-50 to-indigo-50 rounded-lg border border-violet-100/60"
+                className="p-3 rounded-[var(--radius-md)] stagger-child"
+                style={{ backgroundColor: 'var(--violet-subtle)', border: '1px solid var(--border)', animationDelay: `${idx * 50}ms` }}
               >
-                <div className="flex items-center gap-1.5 mb-1">
-                  <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#0061FF]/10 text-[#0061FF] text-[8px] font-bold">
+                <div className="flex items-center gap-2 mb-1.5">
+                  <span
+                    className="inline-flex items-center justify-center w-5 h-5 rounded-full text-[9px] font-bold"
+                    style={{ backgroundColor: 'var(--violet)', color: 'var(--text-inverse)' }}
+                  >
                     {shot.shot}
                   </span>
-                  <div className="flex items-center gap-1.5 text-[9px] text-[#64748b]">
+                  <div className="flex items-center gap-2 text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
                     <span>{shot.scale}</span>
-                    <span className="text-violet-300">|</span>
+                    <span style={{ color: 'var(--border-strong)' }}>/</span>
                     <span>{shot.camera}</span>
-                    <span className="text-violet-300">|</span>
+                    <span style={{ color: 'var(--border-strong)' }}>/</span>
                     <span>{shot.duration}</span>
                   </div>
                 </div>
-                <p className="text-xs text-gray-800 whitespace-pre-wrap leading-relaxed">
+                <p className="text-[13px] whitespace-pre-wrap leading-relaxed" style={{ color: 'var(--text-primary)' }}>
                   {shot.description}
                 </p>
                 {shot.voiceover && (
-                  <p className="text-[10px] text-blue-700 mt-1 flex items-start gap-1">
-                    <span className="shrink-0">{lang === 'zh' ? '旁白:' : 'VO:'}</span>
+                  <p className="text-[10px] mt-1.5 flex items-start gap-1" style={{ color: 'var(--violet-text)' }}>
+                    <span className="shrink-0 font-medium">{lang === 'zh' ? '旁白:' : 'VO:'}</span>
                     <span>{shot.voiceover}</span>
                   </p>
                 )}
                 {shot.sound && (
-                  <p className="text-[10px] text-amber-700 mt-1 flex items-start gap-1">
-                    <span className="shrink-0">{lang === 'zh' ? '音效:' : 'Sound:'}</span>
+                  <p className="text-[10px] mt-1 flex items-start gap-1" style={{ color: 'var(--amber)' }}>
+                    <span className="shrink-0 font-medium">{lang === 'zh' ? '音效:' : 'Sound:'}</span>
                     <span>{shot.sound}</span>
                   </p>
                 )}
+                {isVideo && (
+                  <div className="mt-2 flex flex-col gap-1.5">
+                    <button
+                      type="button"
+                      disabled={shotImageLoading[sk]}
+                      onClick={() => void handleGenerateShotImage(result, messageId, shot)}
+                      className="self-start px-2.5 py-1 text-[10px] font-medium rounded-[var(--radius-sm)] disabled:opacity-50"
+                      style={{ backgroundColor: 'var(--violet-subtle)', color: 'var(--violet-text)', border: '1px solid var(--border)' }}
+                    >
+                      {shotImageLoading[sk]
+                        ? (lang === 'zh' ? '生成中...' : 'Generating...')
+                        : (lang === 'zh' ? '生成画面' : 'Generate frame')}
+                    </button>
+                    {shotImageUrls[sk] && (
+                      <div className="space-y-1">
+                        <ShotPreviewImage
+                          assetId={shotImageAssetIds[sk]}
+                          urlFallback={shotImageUrls[sk]}
+                          className="max-h-40 w-full rounded-[var(--radius-sm)] object-contain border border-[var(--border)] bg-[var(--surface-sunken)]"
+                        />
+                        <a
+                          href={resolveAssetPublicUrl(shotImageUrls[sk]) ?? shotImageUrls[sk]}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-block text-[10px] hover:underline"
+                          style={{ color: 'var(--accent-text)' }}
+                        >
+                          {lang === 'zh' ? '新窗口打开原图' : 'Open original'}
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                )}
               </section>
-            ))}
+            );})}
           </div>
         )}
 
         {/* Negative */}
         {r.negative && (
-          <section className="p-2 bg-gradient-to-br from-pink-50 to-rose-50 rounded-lg">
-            <p className="text-[10px] text-[#f5576c] mb-0.5">{lang === 'zh' ? '不希望出现' : 'Negative'}</p>
-            <p className="text-xs text-gray-800 whitespace-pre-wrap">{r.negative}</p>
+          <section
+            className="p-3 rounded-[var(--radius-md)]"
+            style={{ backgroundColor: 'var(--rose-subtle)' }}
+          >
+            <p className="text-[10px] font-semibold mb-1 tracking-wide uppercase" style={{ color: 'var(--rose)', fontFamily: 'var(--font-display)' }}>{lang === 'zh' ? '不希望出现' : 'Negative'}</p>
+            <p className="text-[13px] whitespace-pre-wrap" style={{ color: 'var(--text-primary)' }}>{r.negative}</p>
           </section>
         )}
 
         {/* Params */}
         {r.params && (
-          <section className="p-2 bg-gradient-to-br from-emerald-50 to-teal-50 rounded-lg">
-            <p className="text-[10px] text-emerald-500 mb-0.5">{lang === 'zh' ? '参数建议' : 'Params'}</p>
-            <p className="text-xs text-gray-800 whitespace-pre-wrap">{r.params}</p>
+          <section
+            className="p-3 rounded-[var(--radius-md)]"
+            style={{ backgroundColor: 'var(--sage-subtle)' }}
+          >
+            <p className="text-[10px] font-semibold mb-1 tracking-wide uppercase" style={{ color: 'var(--sage)', fontFamily: 'var(--font-display)' }}>{lang === 'zh' ? '参数建议' : 'Params'}</p>
+            <p className="text-[13px] whitespace-pre-wrap" style={{ color: 'var(--text-primary)' }}>{r.params}</p>
           </section>
         )}
 
         {/* Action buttons */}
-        <div className="flex gap-1">
+        <div className="flex gap-2 pt-2">
           <button
-            onClick={() => handleFillMessage(result)}
-            className="px-2 py-1 text-[10px] text-white bg-gradient-to-r from-[#0061FF] to-[#60EFFF] rounded hover:shadow-sm transition-all"
+            type="button"
+            onClick={() => void handleFillMessage(result, messageId)}
+            className="btn-gradient px-3 py-1.5 text-[11px] rounded-[var(--radius-sm)]"
+            style={{ fontFamily: 'var(--font-display)' }}
           >
             填入即梦
           </button>
           <button
-            onClick={() => handleCopyMessage(result)}
-            className="px-2 py-1 text-[10px] text-[#0061FF] border border-[#0061FF]/20 rounded hover:bg-blue-50"
+            type="button"
+            onClick={() => void handleCopyMessage(result, messageId)}
+            className="px-3 py-1.5 text-[11px] font-medium rounded-[var(--radius-sm)]"
+            style={{ color: 'var(--accent-text)', border: '1px solid var(--border)' }}
           >
             复制
           </button>
+          {prevAssistant && prevAssistant.content_json && (
+            <button
+              type="button"
+              onClick={() => {
+                const prev = (prevAssistant.content_json as BilingualResult)[lang];
+                setDiffPair({
+                  oldText: prev.prompt + (prev.shots ? '\n\n' + prev.shots.map((s) => `[镜头${s.shot}] ${s.description}`).join('\n') : ''),
+                  newText: r.prompt + (r.shots ? '\n\n' + r.shots.map((s) => `[镜头${s.shot}] ${s.description}`).join('\n') : ''),
+                  oldLabel: `版本 ${myIdx}`,
+                  newLabel: `版本 ${myIdx + 1}`,
+                });
+              }}
+              className="px-3 py-1.5 text-[11px] font-medium rounded-[var(--radius-sm)]"
+              style={{ color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
+            >
+              对比
+            </button>
+          )}
           <button
             onClick={() => handleFavoriteMessage(messageId)}
             disabled={isFav || isFaving}
-            className={`px-2 py-1 text-[10px] rounded border transition-all ${
-              isFav
-                ? 'bg-amber-50 text-amber-600 border-amber-200'
-                : 'text-[#64748b] border-gray-200 hover:bg-[#f0f4ff]'
-            } disabled:opacity-50`}
+            className={`px-3 py-1.5 text-[11px] font-medium rounded-[var(--radius-sm)] disabled:opacity-50 ${justFavorited === messageId ? 'animate-favorite-pulse' : ''}`}
+            style={{
+              backgroundColor: isFav ? 'var(--amber-subtle)' : 'transparent',
+              color: isFav ? 'var(--amber)' : 'var(--text-secondary)',
+              border: `1px solid ${isFav ? 'var(--amber)' : 'var(--border)'}`,
+            }}
           >
             {isFav ? '已收藏' : isFaving ? '...' : '收藏'}
           </button>
+          {isVideo && r.shots && r.shots.length > 0 && (
+            <button
+              onClick={() => handleOpenInCanvas(r.shots!)}
+              className="px-3 py-1.5 text-[11px] font-medium rounded-[var(--radius-sm)]"
+              style={{ color: 'var(--violet-text)', border: '1px solid var(--border)' }}
+            >
+              画布编辑
+            </button>
+          )}
         </div>
       </div>
     );
@@ -367,20 +398,36 @@ export function GeneratePage() {
   if (!inConversation) {
     return (
       <div className="flex flex-col h-full">
-        <div className="flex-1 overflow-y-auto p-3 space-y-3 bg-white/90">
-          {/* Mode selector: hide when variant result is showing */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-5" style={{ backgroundColor: 'var(--surface-raised)' }}>
+          {needsModel && (
+            <button
+              type="button"
+              onClick={() => navigate('/settings')}
+              className="w-full text-left p-3 rounded-[var(--radius-md)] space-y-1"
+              style={{ backgroundColor: 'var(--accent-subtle)', border: '1px solid var(--border)' }}
+            >
+              <p className="text-[13px] font-semibold" style={{ color: 'var(--accent-text)', fontFamily: 'var(--font-display)' }}>
+                先配置模型再开始
+              </p>
+              <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                打开设置 → API 配置：粘贴火山方舟 / OpenAI 兼容 Key，或点 Ollama 预设使用本机模型。
+              </p>
+            </button>
+          )}
+          {/* Mode selector */}
           {!variantResult && (
-          <div className="flex gap-1">
+          <div className="flex gap-1 p-1 rounded-[var(--radius-md)]" style={{ backgroundColor: 'var(--surface-overlay)' }}>
             {GENERATION_MODES.map((m) => (
               <button
                 key={m}
-                onClick={() => { gen.setMode(m); if (m !== 'text2img') setSubMode('standard'); }}
+                onClick={() => { gen.setMode(m); if (m !== 'image') setSubMode('standard'); }}
                 disabled={loading || variantLoading}
-                className={`flex-1 py-1.5 text-xs rounded-xl transition-all duration-200 ${
-                  mode === m
-                    ? 'bg-gradient-to-r from-[#0061FF]/80 to-[#60EFFF]/80 text-white font-medium shadow-sm'
-                    : 'bg-[#f0f4ff] text-[#64748b] hover:bg-blue-50'
-                }`}
+                className="flex-1 py-2 text-[12px] font-medium rounded-[var(--radius-sm)] transition-all duration-200"
+                style={{
+                  background: mode === m ? 'var(--theme-gradient)' : 'transparent',
+                  color: mode === m ? '#fff' : 'var(--text-secondary)',
+                  fontFamily: 'var(--font-display)',
+                }}
               >
                 {MODE_LABELS[m].zh}
               </button>
@@ -388,19 +435,19 @@ export function GeneratePage() {
           </div>
           )}
 
-          {/* text2img sub-mode selector: hide when variant result is showing */}
-          {mode === 'text2img' && !variantResult && (
+          {/* Sub-mode for images */}
+          {mode === 'image' && !variantResult && (
             <div className="flex gap-1">
               {(Object.keys(TEXT2IMG_SUB_MODE_LABELS) as Text2ImgSubMode[]).map((s) => (
                 <button
                   key={s}
                   onClick={() => setSubMode(s)}
                   disabled={loading || variantLoading}
-                  className={`px-3 py-1 text-[11px] rounded-lg transition-all ${
-                    subMode === s
-                      ? 'bg-[#0061FF]/10 text-[#0061FF] font-medium'
-                      : 'text-[#94a3b8] hover:bg-gray-50'
-                  }`}
+                  className="px-3 py-1.5 text-[11px] font-medium rounded-[var(--radius-sm)]"
+                  style={{
+                    backgroundColor: subMode === s ? 'var(--accent-subtle)' : 'transparent',
+                    color: subMode === s ? 'var(--accent-text)' : 'var(--text-tertiary)',
+                  }}
                 >
                   {TEXT2IMG_SUB_MODE_LABELS[s]}
                 </button>
@@ -408,50 +455,87 @@ export function GeneratePage() {
             </div>
           )}
 
-          {/* Variant mode input: hide after result is ready */}
+          {/* Canvas entry for video mode */}
+          {mode === 'video' && !variantResult && (
+            <button
+              onClick={() => navigate('/canvas')}
+              className="w-full flex items-center gap-3 px-4 py-3.5 rounded-[var(--radius-md)] group animate-fade-in-up"
+              style={{ backgroundColor: 'var(--surface-overlay)', border: '1px solid var(--border)' }}
+            >
+              <div
+                className="w-7 h-7 rounded-full flex items-center justify-center shrink-0"
+                style={{ background: 'var(--theme-gradient)' }}
+              >
+                <svg className="w-3.5 h-3.5" style={{ color: '#fff' }} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M4 5a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1V5zm10 0a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1V5zM4 15a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1v-4zm10 0a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z" />
+                </svg>
+              </div>
+              <div className="flex-1 text-left">
+                <p className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)', fontFamily: 'var(--font-display)' }}>画布模式</p>
+                <p className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>可视化编排分镜，拖拽调整顺序</p>
+              </div>
+              <svg className="w-4 h-4 group-hover:translate-x-1 transition-transform duration-200" style={{ color: 'var(--text-tertiary)' }} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+              </svg>
+            </button>
+          )}
+
+          {/* Variant mode input */}
           {isVariantMode ? (
-            !variantResult && !variantLoading && (
-              <VariantInput disabled={false} onGenerate={handleVariantGenerate} />
-            )
-          ) : (
-            <>
+                !variantResult && !variantLoading && (
+                  <VariantInput
+                    disabled={false}
+                    assets={assets}
+                    assetPreviewUrls={assetPreviewUrls}
+                    uploading={uploading}
+                    onUploadFiles={handleUploadFiles}
+                    onRemoveAsset={handleRemoveAsset}
+                    onGenerate={handleVariantGenerate}
+                  />
+                )
+              ) : (
+                <>
           {/* Prompt brief */}
           <textarea
             placeholder="需求描述（必填）：描述你想要的画面或视频..."
             value={promptBrief}
             onChange={(e) => setPromptBrief(e.target.value)}
             disabled={loading}
-            rows={3}
-            className="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl resize-none focus:outline-none focus:ring-2 focus:ring-[#0061FF]/30 focus:border-[#0061FF] transition-all"
+            rows={4}
+            className="w-full px-4 py-3 text-[13px] rounded-[var(--radius-md)] resize-none placeholder:text-[var(--text-tertiary)] leading-relaxed"
+            style={{ backgroundColor: 'var(--surface-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }}
           />
 
-          {/* Asset text (img modes) */}
-          {isImgMode && (
-            <textarea
+          {/* Asset text */}
+          <textarea
               placeholder="素材描述（选填）：对参考图或素材的文字说明..."
               value={assetText}
               onChange={(e) => setAssetText(e.target.value)}
               disabled={loading}
               rows={2}
-              className="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl resize-none focus:outline-none focus:ring-2 focus:ring-[#0061FF]/30 focus:border-[#0061FF] transition-all"
+              className="w-full px-4 py-3 text-[13px] rounded-[var(--radius-md)] resize-none placeholder:text-[var(--text-tertiary)] leading-relaxed"
+              style={{ backgroundColor: 'var(--surface-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }}
             />
-          )}
 
-          {/* Asset upload (img modes) */}
-          {isImgMode && (
+          {/* Asset upload */}
             <div className="space-y-2">
               {assets.length > 0 && (
                 <div className="flex gap-2 flex-wrap">
                   {assets.map((a) => (
-                    <div key={a.id} className="relative w-16 h-16 rounded-lg overflow-hidden border border-gray-200 group">
-                      {a.url ? (
-                        <img src={a.url} alt="" className="w-full h-full object-cover" />
+                    <div key={a.id} className="relative w-16 h-16 rounded-[var(--radius-sm)] overflow-hidden group" style={{ border: '1px solid var(--border)' }}>
+                      {assetPreviewUrls[a.id] || a.url ? (
+                        <img
+                          src={assetPreviewUrls[a.id] ?? a.url ?? ''}
+                          alt=""
+                          className="w-full h-full object-cover"
+                        />
                       ) : (
-                        <div className="w-full h-full bg-gray-100 flex items-center justify-center text-xs text-gray-400">IMG</div>
+                        <div className="w-full h-full flex items-center justify-center text-xs" style={{ backgroundColor: 'var(--surface-sunken)', color: 'var(--text-tertiary)' }}>IMG</div>
                       )}
                       <button
                         onClick={() => handleRemoveAsset(a.id)}
-                        className="absolute top-0 right-0 w-4 h-4 bg-red-500 text-white text-[8px] rounded-bl opacity-0 group-hover:opacity-100 transition-opacity"
+                        className="absolute top-0 right-0 w-4 h-4 text-[8px] rounded-bl opacity-0 group-hover:opacity-100 transition-opacity"
+                        style={{ backgroundColor: 'var(--rose)', color: 'var(--text-inverse)' }}
                       >
                         X
                       </button>
@@ -464,14 +548,16 @@ export function GeneratePage() {
                 onDragLeave={() => setDragOver(false)}
                 onDrop={handleDrop}
                 onClick={() => fileInputRef.current?.click()}
-                className={`w-full py-4 border-2 border-dashed rounded-xl text-center cursor-pointer transition-all duration-200 ${
-                  dragOver ? 'border-[#0061FF] bg-blue-50/50' : 'border-gray-200 hover:border-[#0061FF]/30'
-                }`}
+                className="w-full py-5 border-2 border-dashed rounded-[var(--radius-md)] text-center cursor-pointer transition-all duration-200"
+                style={{
+                  borderColor: dragOver ? 'var(--accent)' : 'var(--border)',
+                  backgroundColor: dragOver ? 'var(--accent-subtle)' : 'transparent',
+                }}
               >
-                <p className="text-xs text-gray-500">
+                <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
                   {uploading ? '上传中...' : '拖拽或点击上传参考图'}
                 </p>
-                <p className="text-[10px] text-gray-400 mt-0.5">支持 JPG/PNG/WebP/GIF，最大 10MB</p>
+                <p className="text-[10px] mt-1" style={{ color: 'var(--text-tertiary)' }}>支持 JPG/PNG/WebP/GIF，最大 10MB</p>
               </div>
               <input
                 ref={fileInputRef}
@@ -485,64 +571,68 @@ export function GeneratePage() {
                 }}
               />
             </div>
-          )}
 
           {/* Generate button */}
           <button
             onClick={handleGenerate}
             disabled={loading || !promptBrief.trim()}
-            className="w-full py-2 text-sm font-medium text-white bg-gradient-to-r from-[#0061FF] to-[#60EFFF] rounded-xl hover:shadow-md hover:scale-[1.02] active:scale-100 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
+            className="btn-gradient w-full py-3 text-[14px] rounded-[var(--radius-md)] disabled:opacity-40 disabled:cursor-not-allowed"
+            style={{ fontFamily: 'var(--font-display)' }}
           >
             {loading ? '生成中...' : '生成 Prompt'}
           </button>
-            </>
-          )}
+                </>
+              )}
 
           {/* Variant streaming output */}
           {isVariantMode && variantStreamText && (
-            <div className="p-2 bg-[#f0f4ff] rounded-lg">
-              <p className="text-[10px] text-[#94a3b8] mb-0.5">生成中...</p>
-              <pre className="text-xs text-[#64748b] whitespace-pre-wrap break-words font-sans">{variantStreamText}</pre>
+            <div className="p-3 rounded-[var(--radius-md)]" style={{ backgroundColor: 'var(--surface-overlay)' }}>
+              <p className="text-[10px] mb-1" style={{ color: 'var(--text-tertiary)' }}>生成中...</p>
+              <pre className="text-[12px] whitespace-pre-wrap break-words font-[var(--font-body)]" style={{ color: 'var(--text-secondary)' }}>{variantStreamText}</pre>
             </div>
           )}
 
           {/* Variant thinking indicator */}
           {isVariantMode && variantLoading && !variantStreamText && (
-            <div className="flex items-center gap-2 px-1 py-1">
-              <div className="flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#0061FF] animate-pulse" />
-                <span className="w-1.5 h-1.5 rounded-full bg-[#0061FF] animate-pulse" style={{ animationDelay: '0.2s' }} />
-                <span className="w-1.5 h-1.5 rounded-full bg-[#0061FF] animate-pulse" style={{ animationDelay: '0.4s' }} />
+            <div className="flex items-center gap-3 px-1 py-2 animate-fade-in">
+              <div className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full" style={{ background: 'var(--theme-gradient)', animation: 'pulse-dot 1.2s ease-in-out infinite' }} />
+                <span className="w-2 h-2 rounded-full" style={{ background: 'var(--theme-gradient)', animation: 'pulse-dot 1.2s ease-in-out infinite 0.2s' }} />
+                <span className="w-2 h-2 rounded-full" style={{ background: 'var(--theme-gradient)', animation: 'pulse-dot 1.2s ease-in-out infinite 0.4s' }} />
               </div>
-              <span className="text-xs text-[#94a3b8]">思考中...</span>
+              <span className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>思考中...</span>
             </div>
           )}
 
-          {/* Variant result: top bar + grid */}
+          {/* Variant result */}
           {isVariantMode && variantResult && (
-            <div className="space-y-2">
-              <div className="flex items-center gap-2 pb-1 border-b border-gray-100">
-                <span className="text-xs text-[#0061FF] font-medium bg-[#0061FF]/5 px-2 py-0.5 rounded">批量变体</span>
+            <div className="space-y-3">
+              <div className="flex items-center gap-2 pb-2" style={{ borderBottom: '1px solid var(--border)' }}>
+                <span
+                  className="text-[11px] font-semibold px-2.5 py-1 rounded-[var(--radius-sm)]"
+                  style={{ backgroundColor: 'var(--accent-subtle)', color: 'var(--accent-text)', fontFamily: 'var(--font-display)' }}
+                >
+                  批量变体
+                </span>
                 <div className="flex-1" />
                 <button
                   onClick={() => setLang('zh')}
-                  className={`px-2 py-0.5 text-[10px] rounded ${
-                    lang === 'zh' ? 'bg-gradient-to-r from-[#0061FF]/80 to-[#60EFFF]/80 text-white' : 'bg-gray-100 text-[#64748b]'
-                  }`}
+                  className="px-2 py-0.5 text-[10px] font-medium rounded-[var(--radius-sm)]"
+                  style={{ background: lang === 'zh' ? 'var(--theme-gradient)' : 'var(--surface-overlay)', color: lang === 'zh' ? '#fff' : 'var(--text-secondary)' }}
                 >
                   中文
                 </button>
                 <button
                   onClick={() => setLang('en')}
-                  className={`px-2 py-0.5 text-[10px] rounded ${
-                    lang === 'en' ? 'bg-gradient-to-r from-[#0061FF]/80 to-[#60EFFF]/80 text-white' : 'bg-gray-100 text-[#64748b]'
-                  }`}
+                  className="px-2 py-0.5 text-[10px] font-medium rounded-[var(--radius-sm)]"
+                  style={{ background: lang === 'en' ? 'var(--theme-gradient)' : 'var(--surface-overlay)', color: lang === 'en' ? '#fff' : 'var(--text-secondary)' }}
                 >
                   EN
                 </button>
                 <button
-                  onClick={() => setVariantResult(null)}
-                  className="px-2 py-0.5 text-[10px] text-[#64748b] border border-gray-200 rounded hover:bg-gray-50"
+                  onClick={() => resetVariant()}
+                  className="px-2.5 py-1 text-[10px] font-medium rounded-[var(--radius-sm)]"
+                  style={{ color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
                 >
                   重新生成
                 </button>
@@ -565,45 +655,89 @@ export function GeneratePage() {
   return (
     <div className="flex flex-col h-full">
       {/* Top bar */}
-      <div className="flex items-center gap-2 p-3 border-b border-gray-100 bg-white/90">
-        <span className="text-xs text-[#0061FF] font-medium bg-[#0061FF]/5 px-2 py-0.5 rounded">
+      <div
+        className="flex items-center gap-2 px-4 py-3"
+        style={{ borderBottom: '1px solid var(--border)', backgroundColor: 'var(--surface-raised)' }}
+      >
+        <span
+          className="text-[11px] font-semibold px-2.5 py-1 rounded-[var(--radius-sm)]"
+          style={{ background: 'var(--theme-gradient)', color: '#fff', fontFamily: 'var(--font-display)' }}
+        >
           {MODE_LABELS[mode].zh}
         </span>
         <div className="flex-1" />
         <button
           onClick={() => setLang('zh')}
-          className={`px-2 py-0.5 text-xs rounded ${lang === 'zh' ? 'bg-gradient-to-r from-[#0061FF]/80 to-[#60EFFF]/80 text-white' : 'bg-gray-100 text-[#64748b]'}`}
+          className="px-2 py-0.5 text-[11px] font-medium rounded-[var(--radius-sm)]"
+          style={{ background: lang === 'zh' ? 'var(--theme-gradient)' : 'var(--surface-overlay)', color: lang === 'zh' ? '#fff' : 'var(--text-secondary)' }}
         >
           中文
         </button>
         <button
           onClick={() => setLang('en')}
-          className={`px-2 py-0.5 text-xs rounded ${lang === 'en' ? 'bg-gradient-to-r from-[#0061FF]/80 to-[#60EFFF]/80 text-white' : 'bg-gray-100 text-[#64748b]'}`}
+          className="px-2 py-0.5 text-[11px] font-medium rounded-[var(--radius-sm)]"
+          style={{ background: lang === 'en' ? 'var(--theme-gradient)' : 'var(--surface-overlay)', color: lang === 'en' ? '#fff' : 'var(--text-secondary)' }}
         >
           EN
         </button>
         <button
           onClick={handleNewConversation}
-          className="px-2 py-0.5 text-xs text-[#64748b] border border-gray-200 rounded hover:bg-gray-50 transition-all"
+          className="px-2.5 py-1 text-[11px] font-medium rounded-[var(--radius-sm)]"
+          style={{ color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
         >
           新建
         </button>
       </div>
 
       {/* Message list */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+      <div className="flex-1 overflow-y-auto p-4 space-y-4">
         {messages.map((msg) => (
           <div key={msg.id} className={msg.role === 'user' ? 'flex justify-end' : ''}>
             {msg.role === 'user' ? (
-              <div className="max-w-[85%] px-3 py-2 bg-gradient-to-r from-[#0061FF] to-[#60EFFF] text-white text-sm rounded-lg rounded-br-none">
-                {msg.content_text}
+              <div className="max-w-[85%] flex flex-col items-end gap-1.5">
+                {(() => {
+                  const j = msg.content_json as { asset_ids?: string[] } | null;
+                  const aids = j?.asset_ids;
+                  if (!aids?.length) return null;
+                  return (
+                    <div className="flex gap-1 flex-wrap justify-end">
+                      {aids.map((aid) => {
+                        const src = assetPreviewUrls[aid] ?? messageAssetUrls[aid];
+                        return (
+                          <div
+                            key={aid}
+                            className="w-14 h-14 rounded-[var(--radius-sm)] overflow-hidden shrink-0"
+                            style={{ border: '1px solid var(--border)', backgroundColor: 'var(--surface-sunken)' }}
+                          >
+                            {src ? (
+                              <img src={src} alt="" className="w-full h-full object-cover" />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
+                                ...
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+                <div
+                  className="px-3 py-2.5 text-[13px] rounded-[var(--radius-md)] rounded-br-none"
+                  style={{ background: 'var(--theme-gradient)', color: '#fff' }}
+                >
+                  {msg.content_text}
+                </div>
               </div>
             ) : (
               <div className="space-y-2">
                 {msg.content_json
                   ? renderResultCard(msg.content_json, msg.id)
                   : (
-                    <div className="px-3 py-2 bg-[#f0f4ff] text-sm text-[#64748b] rounded-lg rounded-bl-none">
+                    <div
+                      className="px-3 py-2.5 text-[13px] rounded-[var(--radius-md)] rounded-bl-none"
+                      style={{ backgroundColor: 'var(--surface-overlay)', color: 'var(--text-secondary)' }}
+                    >
                       {msg.content_text || '(无内容)'}
                     </div>
                   )}
@@ -614,35 +748,46 @@ export function GeneratePage() {
 
         {/* Thinking indicator */}
         {loading && !streamText && (
-          <div className="flex items-center gap-2 px-3 py-2">
-            <div className="flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#0061FF] animate-pulse" />
-              <span className="w-1.5 h-1.5 rounded-full bg-[#0061FF] animate-pulse" style={{ animationDelay: '0.2s' }} />
-              <span className="w-1.5 h-1.5 rounded-full bg-[#0061FF] animate-pulse" style={{ animationDelay: '0.4s' }} />
+          <div className="flex items-center gap-3 px-3 py-3 animate-fade-in">
+            <div className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full" style={{ background: 'var(--theme-gradient)', animation: 'pulse-dot 1.2s ease-in-out infinite' }} />
+              <span className="w-2 h-2 rounded-full" style={{ background: 'var(--theme-gradient)', animation: 'pulse-dot 1.2s ease-in-out infinite 0.2s' }} />
+              <span className="w-2 h-2 rounded-full" style={{ background: 'var(--theme-gradient)', animation: 'pulse-dot 1.2s ease-in-out infinite 0.4s' }} />
             </div>
-            <span className="text-xs text-[#94a3b8]">思考中...</span>
+            <span className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>思考中...</span>
           </div>
         )}
 
         {/* Streaming output */}
         {streamText && (
-          <div className="p-2 bg-[#f0f4ff] rounded-lg">
-            <p className="text-[10px] text-[#94a3b8] mb-0.5">生成中...</p>
-            <pre className="text-xs text-[#64748b] whitespace-pre-wrap break-words font-sans">{streamText}</pre>
+          <div className="p-3 rounded-[var(--radius-md)]" style={{ backgroundColor: 'var(--surface-overlay)' }}>
+            <p className="text-[10px] mb-1" style={{ color: 'var(--text-tertiary)' }}>生成中...</p>
+            <pre className="text-[12px] whitespace-pre-wrap break-words font-[var(--font-body)]" style={{ color: 'var(--text-secondary)' }}>{streamText}</pre>
           </div>
         )}
 
         {/* SSE disconnect recovery */}
         {disconnected && conversationId && messages.every((m) => m.role === 'user') && !streamText && (
-          <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg space-y-2">
-            <p className="text-xs text-amber-700">连接中断，结果可能仍在后台生成中。</p>
+          <div className="p-3 rounded-[var(--radius-md)] space-y-2" style={{ backgroundColor: 'var(--amber-subtle)', border: '1px solid var(--border)' }}>
+            <p className="text-[12px]" style={{ color: 'var(--amber)' }}>连接中断，结果可能仍在后台生成中。</p>
             <button
               onClick={handleRecover}
               disabled={loading}
-              className="w-full py-1.5 text-xs font-medium text-amber-700 border border-amber-300 rounded-lg hover:bg-amber-100 disabled:opacity-50"
+              className="w-full py-2 text-[12px] font-medium rounded-[var(--radius-sm)] disabled:opacity-50"
+              style={{ color: 'var(--amber)', border: '1px solid var(--amber)' }}
             >
               {loading ? '加载中...' : '查看最新结果'}
             </button>
+          </div>
+        )}
+
+        {/* Compliance review */}
+        {(complianceLoading || complianceResult) && (
+          <div className="px-4 py-2">
+            <ComplianceCard
+              result={complianceResult!}
+              loading={complianceLoading}
+            />
           </div>
         )}
 
@@ -650,13 +795,13 @@ export function GeneratePage() {
       </div>
 
       {/* Bottom input area */}
-      <div className="p-3 border-t border-gray-100 bg-white/90">
+      <div className="p-3" style={{ borderTop: '1px solid var(--border)', backgroundColor: 'var(--surface-raised)' }}>
         {/* Quick action buttons */}
-        <div className="flex flex-wrap gap-1 mb-2">
+        <div className="flex flex-wrap gap-1.5 mb-2">
           {(() => {
             const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant');
             const dynamic = lastAssistant?.content_json?.[lang]?.suggestions;
-            const isVideo = mode === 'text2video' || mode === 'img2video';
+            const isVideo = mode === 'video';
             const staticActions: SuggestionItem[] = isVideo
               ? [
                   { label: '加强运镜', intent: 'enhance_camera' },
@@ -676,15 +821,17 @@ export function GeneratePage() {
                     key={a.intent}
                     onClick={() => handleChat(a.label, a.intent)}
                     disabled={loading || !conversationId}
-                    className="px-2 py-0.5 text-[10px] text-[#64748b] bg-[#f0f4ff] rounded-full hover:bg-blue-50 disabled:opacity-40"
+                    className="px-2.5 py-1 text-[10px] font-medium rounded-full disabled:opacity-40"
+                    style={{ backgroundColor: 'var(--surface-overlay)', color: 'var(--text-secondary)' }}
                   >
                     {a.label}
                   </button>
                 ))}
-                <button
+                  <button
                   onClick={() => handleChat('换一版', 'regenerate_different')}
                   disabled={loading || !conversationId}
-                  className="px-2 py-0.5 text-[10px] text-[#0061FF] bg-[#e0edff] rounded-full hover:bg-blue-100 disabled:opacity-40 font-medium"
+                  className="btn-gradient px-2.5 py-1 text-[10px] rounded-full disabled:opacity-40"
+                  style={{ fontFamily: 'var(--font-display)' }}
                 >
                   换一版
                 </button>
@@ -705,17 +852,29 @@ export function GeneratePage() {
             }}
             placeholder="继续优化..."
             disabled={loading || !conversationId}
-            className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0061FF]/30 focus:border-[#0061FF] transition-all disabled:opacity-40"
+            className="flex-1 px-3 py-2 text-[13px] rounded-[var(--radius-md)] disabled:opacity-40 placeholder:text-[var(--text-tertiary)]"
+            style={{ backgroundColor: 'var(--surface-overlay)', color: 'var(--text-primary)', border: '1px solid var(--border)' }}
           />
           <button
             onClick={() => handleChat(chatInput)}
             disabled={loading || !chatInput.trim() || !conversationId}
-            className="px-4 py-2 text-sm text-white bg-gradient-to-r from-[#0061FF] to-[#60EFFF] rounded-xl hover:shadow-md transition-all duration-200 disabled:opacity-50"
+            className="btn-gradient px-4 py-2 text-[13px] rounded-[var(--radius-md)] disabled:opacity-40"
+            style={{ fontFamily: 'var(--font-display)' }}
           >
             发送
           </button>
         </div>
       </div>
+
+      {diffPair && (
+        <PromptDiffModal
+          oldText={diffPair.oldText}
+          newText={diffPair.newText}
+          oldLabel={diffPair.oldLabel}
+          newLabel={diffPair.newLabel}
+          onClose={() => setDiffPair(null)}
+        />
+      )}
     </div>
   );
 }

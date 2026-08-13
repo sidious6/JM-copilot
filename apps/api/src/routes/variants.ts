@@ -18,7 +18,7 @@ function extractArkContext(req: AuthRequest): GenerationContext {
 
 variantRouter.post('/', async (req: AuthRequest, res) => {
   const userId = req.userId!;
-  const { base_description, variant_labels, page_context } = req.body;
+  const { base_description, variant_labels, asset_ids, page_context } = req.body;
 
   if (!base_description || typeof base_description !== 'string' || !base_description.trim()) {
     res.status(400).json({ code: 'VALIDATION_ERROR', message: 'base_description is required' });
@@ -34,6 +34,7 @@ variantRouter.post('/', async (req: AuthRequest, res) => {
   }
 
   const ctx = extractArkContext(req);
+  const assetIds = Array.isArray(asset_ids) ? asset_ids.map(String) : [];
 
   await createAndGenerateVariant(
     res,
@@ -41,6 +42,7 @@ variantRouter.post('/', async (req: AuthRequest, res) => {
     base_description.trim(),
     variant_labels.map(String),
     ctx,
+    assetIds,
     page_context,
   );
 });

@@ -106,6 +106,10 @@ create policy "users can select own messages"
   on public.messages for select using (user_id = auth.uid());
 create policy "users can insert own messages"
   on public.messages for insert with check (user_id = auth.uid());
+create policy "users can update own messages"
+  on public.messages for update
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
 
 -- favorites RLS
 create policy "users can select own favorites"

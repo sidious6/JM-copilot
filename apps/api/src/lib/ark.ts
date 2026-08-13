@@ -14,15 +14,16 @@ export function getArkClient(
   headerBaseUrl?: string,
   headerModel?: string,
 ): ArkConfig {
-  const apiKey = headerKey || envApiKey;
   const baseURL = headerBaseUrl || envBaseURL || 'https://ark.cn-beijing.volces.com/api/v3';
+  const isOllama = /11434/.test(baseURL);
+  const apiKey = headerKey || envApiKey || (isOllama ? 'ollama' : undefined);
   const model = headerModel || envModel;
 
   if (!apiKey) {
-    throw new Error('API Key not configured. Set ARK_API_KEY in .env or configure in extension settings.');
+    throw new Error('API Key not configured. Set it in the extension Settings page, or set ARK_API_KEY in .env.');
   }
   if (!model) {
-    throw new Error('Model not configured. Set ARK_MODEL in .env or configure in extension settings.');
+    throw new Error('Model not configured. Set it in the extension Settings page (or pick the Ollama preset), or set ARK_MODEL in .env.');
   }
 
   return {

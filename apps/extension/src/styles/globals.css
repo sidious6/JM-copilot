@@ -1,19 +1,286 @@
+/* Prompt Copilot - design system foundation */
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* --- Design tokens --- */
+:root {
+  /* Surface palette: warm-tinted neutrals */
+  --surface-base: oklch(0.98 0.005 75);
+  --surface-raised: oklch(1 0.002 75);
+  --surface-overlay: oklch(0.96 0.006 75);
+  --surface-sunken: oklch(0.94 0.008 75);
+
+  /* Text hierarchy */
+  --text-primary: oklch(0.15 0.01 75);
+  --text-secondary: oklch(0.45 0.01 75);
+  --text-tertiary: oklch(0.6 0.008 75);
+  --text-inverse: oklch(0.98 0.005 75);
+
+  /* Accent: warm coral (default, overridden by theme) */
+  --accent: oklch(0.68 0.16 30);
+  --accent-hover: oklch(0.63 0.17 30);
+  --accent-subtle: oklch(0.95 0.03 30);
+  --accent-text: oklch(0.55 0.15 30);
+
+  /* Theme gradient (default: aurora blue-cyan) */
+  --theme-from: #0061FF;
+  --theme-to: #60EFFF;
+  --theme-gradient: linear-gradient(135deg, var(--theme-from), var(--theme-to));
+
+  /* Secondary: soft violet */
+  --violet: oklch(0.65 0.14 295);
+  --violet-subtle: oklch(0.95 0.03 295);
+  --violet-text: oklch(0.5 0.14 295);
+
+  /* Semantic: warm amber for success/info */
+  --amber: oklch(0.75 0.14 75);
+  --amber-subtle: oklch(0.95 0.03 75);
+
+  /* Semantic: muted rose for errors */
+  --rose: oklch(0.62 0.15 15);
+  --rose-subtle: oklch(0.95 0.03 15);
+
+  /* Semantic: sage for params/positive */
+  --sage: oklch(0.65 0.08 155);
+  --sage-subtle: oklch(0.95 0.02 155);
+
+  /* Border */
+  --border: oklch(0.9 0.005 75);
+  --border-strong: oklch(0.82 0.008 75);
+
+  /* Spacing scale (4pt) */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --space-2xl: 32px;
+  --space-3xl: 48px;
+
+  /* Radius */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  /* Font stacks */
+  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-body: "Figtree", system-ui, sans-serif;
+
+  /* Easing curves */
+  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* --- Theme color presets --- */
+[data-color-theme="aurora"] {
+  --theme-from: #0061FF;
+  --theme-to: #60EFFF;
+}
+[data-color-theme="neon"] {
+  --theme-from: #7F00FF;
+  --theme-to: #E100FF;
+}
+[data-color-theme="sunset"] {
+  --theme-from: #FF4E50;
+  --theme-to: #F9D423;
+}
+[data-color-theme="mint"] {
+  --theme-from: #11998E;
+  --theme-to: #38EF7D;
+}
+[data-color-theme="midnight"] {
+  --theme-from: #203A43;
+  --theme-to: #2C5364;
+}
+
+/* Dark theme: polished obsidian, not cold slate */
+.dark {
+  --surface-base: oklch(0.14 0.008 55);
+  --surface-raised: oklch(0.18 0.008 55);
+  --surface-overlay: oklch(0.22 0.01 55);
+  --surface-sunken: oklch(0.11 0.006 55);
+
+  --text-primary: oklch(0.92 0.008 75);
+  --text-secondary: oklch(0.6 0.008 75);
+  --text-tertiary: oklch(0.45 0.006 75);
+
+  --accent: oklch(0.72 0.15 30);
+  --accent-hover: oklch(0.67 0.16 30);
+  --accent-subtle: oklch(0.22 0.03 30);
+  --accent-text: oklch(0.78 0.12 30);
+
+  --violet: oklch(0.7 0.12 295);
+  --violet-subtle: oklch(0.22 0.03 295);
+  --violet-text: oklch(0.78 0.1 295);
+
+  --amber: oklch(0.78 0.12 75);
+  --amber-subtle: oklch(0.22 0.03 75);
+
+  --rose: oklch(0.7 0.13 15);
+  --rose-subtle: oklch(0.22 0.03 15);
+
+  --sage: oklch(0.7 0.07 155);
+  --sage-subtle: oklch(0.22 0.02 155);
+
+  --border: oklch(0.25 0.008 55);
+  --border-strong: oklch(0.32 0.01 55);
+}
+
+/* --- Base resets --- */
 body {
   margin: 0;
   width: 100%;
   min-height: 100vh;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  background-color: var(--surface-base);
+  color: var(--text-primary);
 }
 
+/* Display headings */
+h1, h2, h3, .font-display {
+  font-family: var(--font-display);
+}
+
+/* Scrollbar: thin, warm-tinted */
+::-webkit-scrollbar {
+  width: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-tertiary);
+}
+
+/* Selection color */
+::selection {
+  background: oklch(0.72 0.15 30 / 0.25);
+}
+
+/* --- Utility animations --- */
 @keyframes fade-in {
-  from { opacity: 0; transform: translateY(-8px); }
+  from { opacity: 0; transform: translateY(-6px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes fade-in-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes scale-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 0.4; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes favorite-pulse {
+  0% { transform: scale(1); }
+  30% { transform: scale(1.2); }
+  60% { transform: scale(0.95); }
+  100% { transform: scale(1); }
+}
+
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+
 .animate-fade-in {
-  animation: fade-in 0.2s ease-out;
+  animation: fade-in 0.25s var(--ease-out-expo);
+}
+
+.animate-fade-in-up {
+  animation: fade-in-up 0.3s var(--ease-out-expo);
+}
+
+.animate-scale-in {
+  animation: scale-in 0.2s var(--ease-out-expo);
+}
+
+.animate-favorite-pulse {
+  animation: favorite-pulse 0.4s var(--ease-out-quart);
+}
+
+.animate-float {
+  animation: float 3s ease-in-out infinite;
+}
+
+/* Staggered entrance helper: apply via style={{ animationDelay: '50ms' }} */
+.stagger-child {
+  animation: fade-in-up 0.3s var(--ease-out-expo) both;
+}
+
+/* Focus ring */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+/* Smooth transitions on interactive elements */
+button, a, input, textarea, select {
+  transition: all 0.15s var(--ease-out-expo);
+}
+
+/* Button interaction: hover lift + active press */
+button:not(:disabled):hover {
+  transform: translateY(-1px);
+}
+button:not(:disabled):active {
+  transform: translateY(0) scale(0.97);
+}
+
+input:focus, textarea:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px oklch(0.68 0.16 30 / 0.15), 0 2px 8px oklch(0.68 0.16 30 / 0.08);
+  border-color: var(--accent);
+}
+
+/* Gradient primary button */
+.btn-gradient {
+  background: var(--theme-gradient);
+  color: #fff;
+  font-weight: 600;
+  border: none;
+  position: relative;
+  overflow: hidden;
+}
+.btn-gradient::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(135deg, rgba(255,255,255,0.15), transparent);
+  opacity: 0;
+  transition: opacity 0.2s var(--ease-out-expo);
+}
+.btn-gradient:not(:disabled):hover::after {
+  opacity: 1;
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

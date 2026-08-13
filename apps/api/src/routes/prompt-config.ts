@@ -8,7 +8,7 @@ export const promptConfigRouter: RouterType = Router();
 promptConfigRouter.get('/', (_req, res) => {
   const config: PromptConfig = {
     config_version: '0.1.0',
-    modes: ['text2img', 'img2img', 'text2video', 'img2video'],
+    modes: ['image', 'video'],
     quick_actions: [
       { id: 'more_cinematic', label_zh: '更电影感', label_en: 'More cinematic', intent: 'more_cinematic' },
       { id: 'more_realistic', label_zh: '更写实', label_en: 'More realistic', intent: 'more_realistic' },

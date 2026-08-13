@@ -91,6 +91,33 @@ assetsRouter.get('/', async (req: AuthRequest, res) => {
   }
 });
 
+/** 鉴权后直接返回素材二进制（供扩展填入即梦，避免 image-proxy 对超长签名 URL 二次拉取失败） */
+assetsRouter.get('/:id/file', async (req: AuthRequest, res) => {
+  const userId = req.userId!;
+  const id = String(req.params.id);
+  const store = getStoreForRequest(req);
+
+  try {
+    const asset = await store.getAsset(userId, id);
+    if (!asset) {
+      res.status(404).json({ code: 'VALIDATION_ERROR', message: 'Asset not found' });
+      return;
+    }
+    const buf = await store.readAssetFileBuffer(asset.storage_path);
+    if (!buf || buf.length === 0) {
+      res.status(404).json({ code: 'VALIDATION_ERROR', message: 'file missing' });
+      return;
+    }
+    const ct = asset.mime?.startsWith('image/') ? asset.mime.split(';')[0].trim() : 'image/jpeg';
+    res.setHeader('Content-Type', ct);
+    res.setHeader('Cache-Control', 'private, max-age=120');
+    res.end(buf);
+  } catch (err) {
+    logger.error({ err }, 'asset.file.read');
+    res.status(500).json({ code: 'INTERNAL_ERROR', message: err instanceof Error ? err.message : 'Unknown error' });
+  }
+});
+
 assetsRouter.delete('/:id', async (req: AuthRequest, res) => {
   const userId = req.userId!;
   const id = String(req.params.id);

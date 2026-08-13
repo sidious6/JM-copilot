@@ -36,13 +36,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         {items.map((item) => (
           <div
             key={item.id}
-            className={`px-4 py-2 rounded-lg text-xs text-white shadow-lg animate-fade-in pointer-events-auto ${
-              item.type === 'success'
-                ? 'bg-gradient-to-r from-[#0061FF] to-[#60EFFF]'
+            className={`px-4 py-2 rounded-[var(--radius-md)] text-xs text-white shadow-lg animate-fade-in pointer-events-auto`}
+            style={{
+              background: item.type === 'success'
+                ? 'var(--theme-gradient)'
                 : item.type === 'error'
-                  ? 'bg-gradient-to-r from-[#f093fb] to-[#f5576c]'
-                  : 'bg-[#0f172a]'
-            }`}
+                  ? 'linear-gradient(135deg, var(--rose), oklch(0.65 0.15 350))'
+                  : 'var(--surface-overlay)',
+              color: item.type === 'info' ? 'var(--text-primary)' : '#fff',
+            }}
           >
             {item.message}
           </div>

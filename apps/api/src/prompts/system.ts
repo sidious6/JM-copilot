@@ -3,16 +3,29 @@ import { loadTemplate, renderTemplate } from './template-loader';
 import { buildVideoMethodology } from './video-methodology';
 
 const MODE_DESCRIPTIONS: Record<GenerationMode, string> = {
-  text2img: '文生图 (Text to Image)',
-  img2img: '图生图 (Image to Image)',
-  text2video: '文生视频 (Text to Video)',
-  img2video: '图生视频 (Image to Video)',
+  image: '图片生成 (Image)',
+  video: '视频生成 (Video)',
+  canvas: '画布分镜编排 (Canvas)',
 };
 
-const VIDEO_MODES: GenerationMode[] = ['text2video', 'img2video'];
-
 function isVideoMode(mode: GenerationMode): boolean {
-  return VIDEO_MODES.includes(mode);
+  return mode === 'video' || mode === 'canvas';
+}
+
+/** 有用户参考图时：要求模型在输出中合理规划即梦「@图片N」引用 */
+function buildImageReferenceRules(mode: GenerationMode, hasReferenceImages: boolean): string {
+  if (!hasReferenceImages) return '';
+
+  const base = `- 【即梦 @图片 引用】用户将在即梦上传参考图，在即梦正文中用「@图片1」「@图片2」等与上传顺序一致（第 1 张 = @图片1）。你必须结合需求描述、素材描述、参考图信息及多模态画面，在 zh.prompt 与 en.prompt 中自主规划 @ 出现的位置与写法：仅在需要锁定某张图的人物、产品、场景、色彩、材质或构图时写入「@图片N」，避免无意义堆砌；可自然嵌入句中，例如「人物形象参考@图片1，环境氛围延续@图片2」。
+- 仅允许使用 @图片1 至 @图片N，N 为用户本次参考图张数（见用户消息「参考图信息」）；禁止编造超出张数的编号。
+- 若用户用文字描述各图用途（如「第一张做脸部参考」），请在输出中统一为即梦规范的 @图片N，并与画面理解一致。`;
+
+  if (mode === 'video') {
+    return `${base}
+- 视频 + 参考图：在 shots 每条分镜的 description、以及必要时 voiceover 中，若该镜需对齐某张用户参考图，须在相应句段中写明「@图片N」；无需引用参考图的分镜不要硬写 @。`;
+  }
+
+  return base;
 }
 
 function buildPageContextSection(ctx?: PageContext): string {
@@ -99,8 +112,18 @@ function buildOutputSchema(video: boolean): string {
 }`;
 }
 
-export function buildSystemPrompt(mode: GenerationMode, pageContext?: PageContext): string {
+export interface BuildSystemPromptOptions {
+  /** 本次或本会话是否已带用户参考图（决定 @图片 规则是否注入） */
+  hasReferenceImages?: boolean;
+}
+
+export function buildSystemPrompt(
+  mode: GenerationMode,
+  pageContext?: PageContext,
+  options?: BuildSystemPromptOptions,
+): string {
   const video = isVideoMode(mode);
+  const hasReferenceImages = Boolean(options?.hasReferenceImages);
 
   const videoRequirements = video
     ? `\n- 视频模式必须输出 shots 分镜数组，每个分镜包含 shot(编号)、scale(景别)、description(画面描述)、camera(运镜方式)、duration(建议时长)，以及可选的 voiceover(文案/旁白)、sound(音乐/音效)
@@ -109,6 +132,7 @@ export function buildSystemPrompt(mode: GenerationMode, pageContext?: PageContex
 - 景别(scale)和运镜(camera)必须分开写，不要混在一起
 - voiceover 填写台词或旁白文案，sound 填写背景音乐或音效描述，无需要时可省略
 - duration 要合理分配，总时长应与用户选择的视频时长匹配
+- 即梦平台支持在文案中用「@图片1」「@图片2」等形式引用已上传的参考图。文生视频下若用户侧栏生成分镜关键帧并按顺序上传，请在分镜 description 中、需要与具体某张参考图绑定时写出「@图片N」（N 与即梦内图片顺序一致）；图生视频的 @ 规划以用户参考图为主（见上文「@图片 引用」），分镜关键帧若存在则按实际上传顺序接续编号；若无需引用参考图则不要编造 @
 
 ${buildVideoMethodology(pageContext?.videoMode, pageContext?.duration)}`
     : '';
@@ -125,6 +149,14 @@ ${buildVideoMethodology(pageContext?.videoMode, pageContext?.duration)}`
       : '',
     outputSchema: buildOutputSchema(video),
     videoRequirements: videoRequirements,
+    imageReferenceRules: buildImageReferenceRules(mode, hasReferenceImages),
+  });
+}
+
+export function buildCanvasSystemPrompt(canvasContext?: string): string {
+  const template = loadTemplate('system-canvas');
+  return renderTemplate(template, {
+    canvas_context: canvasContext || '当前画布为空，没有分镜。',
   });
 }
 
@@ -159,14 +191,32 @@ function buildVariantOutputSchema(variantLabels: string[]): string {
 }`;
 }
 
-export function buildVariantSystemPrompt(variantLabels: string[], pageContext?: PageContext): string {
+export function buildCanvasCompliancePrompt(canvasContext: string): string {
+  const template = loadTemplate('system-canvas-compliance');
+  return renderTemplate(template, {
+    canvas_context: canvasContext || '当前画布为空，没有分镜。',
+  });
+}
+
+export function buildVariantSystemPrompt(
+  variantLabels: string[],
+  pageContext?: PageContext,
+  hasReferenceImages?: boolean,
+): string {
   const template = loadTemplate('system-variant');
   return renderTemplate(template, {
     pageContextSection: buildPageContextSection(pageContext),
     outputSchema: buildVariantOutputSchema(variantLabels),
+    imageReferenceRules: buildImageReferenceRules('image', Boolean(hasReferenceImages)),
   });
 }
 
-export function buildVariantUserMessage(baseDescription: string, variantLabels: string[]): string {
-  return `基底描述: ${baseDescription}\n变体标签: ${variantLabels.join(' / ')}`;
+export function buildVariantUserMessage(
+  baseDescription: string,
+  variantLabels: string[],
+  assetInfo?: string,
+): string {
+  let msg = `基底描述: ${baseDescription}\n变体标签: ${variantLabels.join(' / ')}`;
+  if (assetInfo) msg += `\n参考图信息:\n${assetInfo}`;
+  return msg;
 }

@@ -1,5 +1,5 @@
-// -- Mode --
-export type GenerationMode = 'text2img' | 'img2img' | 'text2video' | 'img2video';
+// -- Mode（仅图片 / 视频两档；参考图可选，由 asset_ids 驱动多模态与 @图片 规则）--
+export type GenerationMode = 'image' | 'video' | 'canvas';
 
 // -- Prompt Result (zh/en) --
 export interface ShotItem {
@@ -43,13 +43,30 @@ export interface BilingualResult {
   en: PromptResult;
 }
 
+/** 助手消息落库的 content_json：双语结果 + 分镜「生成画面」关键帧 URL（键为分镜号字符串 "1" "2"） */
+export type AssistantContentJson = BilingualResult & {
+  shot_image_urls?: Record<string, string>;
+  /** 分镜关键帧对应 assets 表 id，历史展示时优先用 GET /v1/assets/:id/url 换 fresh 地址（避免云端签名过期） */
+  shot_image_asset_ids?: Record<string, string>;
+};
+
+/** POST /v1/storyboard-images：按分镜调用方舟文生图 */
+export interface StoryboardImageRequest {
+  shot: ShotItem;
+  lang: 'zh' | 'en';
+  /** 与当前语言一致的总述，用于画面风格对齐 */
+  overall_prompt?: string;
+}
+
+export interface StoryboardImageResponse {
+  /** 与图生图参考图一致：落库后的访问地址（本地多为 `/v1/assets/file/...`） */
+  image_url: string;
+  /** 写入 assets 表后的 id，便于与历史素材一致管理 */
+  asset_id?: string;
+}
+
 // -- SSE Events --
-export type SSEEventType =
-  | 'message.start'
-  | 'message.delta'
-  | 'message.progress'
-  | 'message.end'
-  | 'error';
+// -- SSE Events --
 
 export interface SSEMessageStart {
   type: 'message.start';
@@ -80,13 +97,6 @@ export interface SSEError {
   message: string;
   retryable: boolean;
 }
-
-export type SSEEvent =
-  | SSEMessageStart
-  | SSEMessageDelta
-  | SSEMessageProgress
-  | SSEMessageEnd
-  | SSEError;
 
 // -- Usage --
 export interface UsageInfo {
@@ -179,4 +189,72 @@ export interface PageContext {
   resolution?: string;     // "2k" | "4k" (图片模式下的分辨率)
   videoMode?: string;      // "首尾帧" | "全能参考" | "智能多帧" | "主体参考" (视频模式)
   duration?: string;       // "5s" | "12s" | ... (视频模式时长)
+}
+
+// -- Compliance Review --
+export type ComplianceRiskLevel = 'low' | 'medium' | 'high';
+export type ComplianceIssueSeverity = 'info' | 'warning' | 'error';
+export type ComplianceIssueType =
+  | 'copyright'      // 版权名称引用
+  | 'portrait'       // 真人肖像
+  | 'violence'       // 暴力内容
+  | 'sensitive'      // 敏感场景
+  | 'realism'        // 高仿真标识
+  | 'source'         // 素材来源
+  | 'game_asset'     // 游戏版权元素
+  | 'other';
+
+export interface ComplianceIssue {
+  type: ComplianceIssueType;
+  severity: ComplianceIssueSeverity;
+  original: string;
+  revised: string;
+  rule: string;
+}
+
+export interface ComplianceResult {
+  risk_level: ComplianceRiskLevel;
+  issues: ComplianceIssue[];
+  revised: BilingualResult;
+  summary: string;
+}
+
+export interface SSEComplianceStart {
+  type: 'compliance.start';
+}
+
+export interface SSEComplianceEnd {
+  type: 'compliance.end';
+  compliance: ComplianceResult;
+}
+
+export type SSEEventType =
+  | 'message.start'
+  | 'message.delta'
+  | 'message.progress'
+  | 'message.end'
+  | 'compliance.start'
+  | 'compliance.end'
+  | 'error';
+
+export type SSEEvent =
+  | SSEMessageStart
+  | SSEMessageDelta
+  | SSEMessageProgress
+  | SSEMessageEnd
+  | SSEComplianceStart
+  | SSEComplianceEnd
+  | SSEError;
+
+// -- Canvas Compliance --
+export interface CanvasComplianceShotIssue {
+  shot_number: number;
+  node_id: string;
+  issues: { type: string; severity: string; description: string; suggestion: string }[];
+}
+
+export interface CanvasComplianceResult {
+  risk_level: ComplianceRiskLevel;
+  shot_issues: CanvasComplianceShotIssue[];
+  overall_summary: string;
 }

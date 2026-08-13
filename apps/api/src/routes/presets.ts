@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import type { Router as RouterType } from 'express';
 import type { AuthRequest } from '../middleware/auth.js';
+import { coerceGenerationMode, normalizeGenerationMode } from '@aigc/shared';
 import { getStoreForRequest } from '../store/index.js';
 
 export const presetsRouter: RouterType = Router();
@@ -27,14 +28,14 @@ presetsRouter.post('/', async (req: AuthRequest, res) => {
     return;
   }
 
-  const validModes = ['text2img', 'img2img', 'text2video', 'img2video'];
-  if (!mode || !validModes.includes(mode)) {
+  const coerced = typeof mode === 'string' ? coerceGenerationMode(mode) : null;
+  if (!coerced) {
     res.status(400).json({ code: 'VALIDATION_ERROR', message: 'Invalid mode' });
     return;
   }
 
   try {
-    const result = await getStoreForRequest(req).createPreset(userId, name.trim(), mode, controls_json ?? {});
+    const result = await getStoreForRequest(req).createPreset(userId, name.trim(), coerced, controls_json ?? {});
     res.json(result);
   } catch (err) {
     res.status(500).json({ code: 'INTERNAL_ERROR', message: err instanceof Error ? err.message : 'Unknown error' });

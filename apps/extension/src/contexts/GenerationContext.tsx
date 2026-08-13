@@ -1,8 +1,10 @@
-import { createContext, useContext, useState, useCallback, useRef } from 'react';
+import { createContext, useContext, useState, useCallback, useRef, useEffect } from 'react';
 import type { ReactNode } from 'react';
-import type { GenerationMode, BilingualResult, SSEEvent, PageContext } from '@aigc/shared';
+import type { GenerationMode, BilingualResult, SSEEvent, PageContext, ComplianceResult } from '@aigc/shared';
 import { startGeneration, continueChat, fetchMessages } from '@/lib/api';
 import type { MessageItem } from '@/lib/api';
+import { mergeAssistantShotImageIntoMessages } from '@/lib/assistant-message';
+import { useToast } from '@/contexts/ToastContext';
 
 interface GenerationState {
   loading: boolean;
@@ -11,6 +13,8 @@ interface GenerationState {
   conversationId: string | null;
   mode: GenerationMode;
   disconnected: boolean;
+  complianceLoading: boolean;
+  complianceResult: ComplianceResult | null;
 }
 
 interface GenerationContextValue extends GenerationState {
@@ -20,6 +24,8 @@ interface GenerationContextValue extends GenerationState {
   recover: () => Promise<void>;
   reset: () => void;
   setDisconnected: (v: boolean) => void;
+  /** 分镜「生成画面」成功后合并 URL / asset 到本地消息（已与 PATCH 持久化配合） */
+  mergeAssistantShotImage: (messageId: string, shotNo: number, imageUrl: string, assetId?: string | null) => void;
 }
 
 const STORAGE_KEY = 'last_conversation_id';
@@ -27,13 +33,16 @@ const STORAGE_KEY = 'last_conversation_id';
 const GenerationContext = createContext<GenerationContextValue | null>(null);
 
 export function GenerationProvider({ children }: { children: ReactNode }) {
+  const { toast } = useToast();
   const [state, setState] = useState<GenerationState>({
     loading: false,
     streamText: '',
     messages: [],
     conversationId: null,
-    mode: 'text2img',
+    mode: 'image',
     disconnected: false,
+    complianceLoading: false,
+    complianceResult: null,
   });
 
   // use ref to avoid stale closures in SSE callbacks
@@ -63,6 +72,8 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       streamText: '',
       loading: false,
       disconnected: false,
+      complianceLoading: false,
+      complianceResult: null,
     });
     chrome.storage.local.remove(STORAGE_KEY);
   }, [update]);
@@ -77,7 +88,8 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
       id: `temp-user-${Date.now()}`,
       role: 'user',
       content_text: promptBrief,
-      content_json: null,
+      content_json:
+        assetIds && assetIds.length > 0 ? { asset_ids: assetIds } : null,
       created_at: new Date().toISOString(),
     };
 
@@ -112,8 +124,15 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
               streamText: '',
             }));
             break;
+          case 'compliance.start':
+            update({ complianceLoading: true, complianceResult: null });
+            break;
+          case 'compliance.end':
+            update({ complianceLoading: false, complianceResult: event.compliance });
+            break;
           case 'error':
-            update({ loading: false });
+            toast((event as { message?: string }).message || '生成失败', 'error');
+            update({ loading: false, complianceLoading: false });
             break;
         }
       },
@@ -122,12 +141,15 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         update({ loading: false, conversationId: cid });
         if (cid) chrome.storage.local.set({ [STORAGE_KEY]: cid });
       },
-      (_err) => {
+      (err) => {
+        toast(err, 'error');
         update({ loading: false, disconnected: true });
+        // 自动恢复轮询
+        autoRecoverAfterDisconnect();
       },
       pageContext as Record<string, string | undefined> | undefined,
     );
-  }, [update]);
+  }, [update, toast]);
 
   const chat = useCallback((text: string, intent?: string) => {
     const cid = stateRef.current.conversationId;
@@ -171,19 +193,69 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
               streamText: '',
             }));
             break;
+          case 'compliance.start':
+            update({ complianceLoading: true, complianceResult: null });
+            break;
+          case 'compliance.end':
+            update({ complianceLoading: false, complianceResult: event.compliance });
+            break;
           case 'error':
-            update({ loading: false });
+            toast((event as { message?: string }).message || '对话失败', 'error');
+            update({ loading: false, complianceLoading: false });
             break;
         }
       },
       () => {
         update({ loading: false });
       },
-      (_err) => {
+      (err) => {
+        toast(err, 'error');
         update({ loading: false, disconnected: true });
+        autoRecoverAfterDisconnect();
       },
     );
-  }, [update]);
+  }, [update, toast]);
+
+  // 断连后自动轮询恢复
+  const autoRecoverTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const autoRecoverAfterDisconnect = useCallback(() => {
+    if (autoRecoverTimerRef.current) return;
+    let attempts = 0;
+    const maxAttempts = 10;
+    autoRecoverTimerRef.current = setInterval(async () => {
+      attempts++;
+      const cid = stateRef.current.conversationId;
+      if (!cid || !stateRef.current.disconnected || attempts > maxAttempts) {
+        if (autoRecoverTimerRef.current) clearInterval(autoRecoverTimerRef.current);
+        autoRecoverTimerRef.current = null;
+        return;
+      }
+      try {
+        const res = await fetchMessages(cid);
+        const hasAssistant = res.messages.some((m) => m.role === 'assistant');
+        if (hasAssistant) {
+          update({ messages: res.messages, streamText: '', disconnected: false, loading: false });
+          toast('已自动恢复结果', 'success');
+          if (autoRecoverTimerRef.current) clearInterval(autoRecoverTimerRef.current);
+          autoRecoverTimerRef.current = null;
+        }
+      } catch { /* silent */ }
+    }, 3000);
+  }, [update, toast]);
+
+  const mergeAssistantShotImage = useCallback(
+    (messageId: string, shotNo: number, imageUrl: string, assetId?: string | null) => {
+      setState((prev) => {
+        const next = {
+          ...prev,
+          messages: mergeAssistantShotImageIntoMessages(prev.messages, messageId, shotNo, imageUrl, assetId),
+        };
+        stateRef.current = next;
+        return next;
+      });
+    },
+    [],
+  );
 
   const recover = useCallback(async () => {
     const cid = stateRef.current.conversationId;
@@ -201,8 +273,13 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
     }
   }, [update]);
 
-  // restore conversation on mount
-  useState(() => {
+  useEffect(() => {
+    return () => {
+      if (autoRecoverTimerRef.current) clearInterval(autoRecoverTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
     chrome.storage.local.get(STORAGE_KEY, async (data) => {
       const cid = data[STORAGE_KEY];
       if (!cid) return;
@@ -213,7 +290,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         }
       } catch { /* silent */ }
     });
-  });
+  }, [update]);
 
   return (
     <GenerationContext.Provider
@@ -225,6 +302,7 @@ export function GenerationProvider({ children }: { children: ReactNode }) {
         recover,
         reset,
         setDisconnected,
+        mergeAssistantShotImage,
       }}
     >
       {children}
